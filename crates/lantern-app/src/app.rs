@@ -3482,7 +3482,9 @@ impl LanternApp {
         }
         hover.push_str(&format!("\nClick or {}: {}.", self.keys.keys_text(Action::ToggleWatch), if live.watching { "stop watching" } else { "watch" }));
         let (watching, growing, problem) = (live.watching, live.growing, live.note.clone().filter(|_| !live.growing));
-        if toggle_button(ui, watching, "Watch for changes").on_hover_text(hover).clicked() {
+        // With B open the bar also holds B's frame, timecode and pixel values.
+        let tight = self.b.is_some() && ui.ctx().content_rect().width() < 1600.0;
+        if toggle_button(ui, watching, if tight { "Watch" } else { "Watch for changes" }).on_hover_text(hover).clicked() {
             self.toggle_watch();
         }
         if let Some(n) = problem {
@@ -3509,7 +3511,7 @@ impl LanternApp {
         let add = |job: &mut egui::text::LayoutJob, text: &str, color: Color32| job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
         for (i, (side, values)) in self.probe_now.iter().enumerate() {
             if i > 0 {
-                add(&mut job, "    ", plain);
+                add(&mut job, "  ", plain);
             }
             if let Some(side) = side {
                 add(&mut job, &format!("{side} "), if *side == "B" { theme::COMPARE_B } else { theme::COMPARE_A });
