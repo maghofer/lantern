@@ -1,4 +1,4 @@
-//! Timeline bar: frames in RAM (green) and on the SSD cache (blue), missing frames, in/out range,
+//! Timeline bar: frames in RAM (green) and on the SSD cache (blue), missing and unreadable frames, in/out range,
 //! playhead and scrubbing, under a ruler of frame numbers or timecode.
 //!
 //! The wheel zooms around the pointer, Shift+wheel or a middle-button drag moves along, a double
@@ -20,6 +20,8 @@ pub struct TimelineData<'a> {
     pub current: i64,
     pub cached: &'a [i64],
     pub missing: &'a [i64],
+    /// Frames that are there but could not be read.
+    pub failed: &'a [i64],
     /// In and out point, if the play range is narrower than the sequence.
     pub range: Option<(i64, i64)>,
     /// Frames on the local SSD cache, as runs `(first, last)`.
@@ -259,6 +261,14 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
         }
     }
 
+    let mut failed = d.failed.to_vec();
+    failed.sort_unstable();
+    for (a, b) in runs(&failed) {
+        if b >= d.first && a <= d.last {
+            p.rect_filled(span(a, b, a_top + 1.0, a_top + 6.0), 0.0, theme::UNREADABLE);
+        }
+    }
+
     // Markers: ticks across the top of A's row, a thin bar under them for a range.
     for m in d.marks.iter().filter(|m| m.end >= d.first && m.start <= d.last) {
         let [r, g, b] = m.rgb;
@@ -301,6 +311,8 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
         }
         if missing.binary_search(&hf).is_ok() {
             tip += "  ·  missing";
+        } else if failed.binary_search(&hf).is_ok() {
+            tip += "  ·  cannot be read";
         } else if cached.binary_search(&hf).is_ok() {
             tip += "  ·  in RAM";
         } else if d.ssd.iter().any(|&(a, b)| hf >= a && hf <= b) {

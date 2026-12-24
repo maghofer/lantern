@@ -6,6 +6,7 @@
 //! on threads of their own. `app.rs` only calls [`Markers::watch`] and [`Markers::tick`] every
 //! frame, [`Markers::panel`] when the panel is open, and the key actions.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ use crate::settings::MarkerSettings;
 
 /// A change is written once it has stood this long (typing a comment writes once).
 const SAVE_AFTER: Duration = Duration::from_millis(600);
+/// A save that failed is tried again this often.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// How long a status message stays.
 const STATUS_FOR: Duration = Duration::from_secs(8);
 
@@ -49,6 +52,35 @@ enum Io {
     Import(String),
     Message(String),
     Error(String),
+    /// A background save of `text` to `path` ended.
+    Saved { path: PathBuf, save: Unsaved, ok: bool },
+}
+
+/// A save that failed.
+#[derive(Clone, Default)]
+struct Unsaved {
+    /// Its place in line (see [`crate::state::write_file`]): tried again with the same one, so it
+    /// never lands on top of a newer save.
+    turn: u64,
+    text: String,
+    why: String,
+}
+
+impl Unsaved {
+    fn new(text: String) -> Unsaved {
+        Unsaved { turn: crate::state::next_turn(), text, why: String::new() }
+    }
+
+    /// Write it to `path`: true if it is on disk (this or something newer).
+    fn write(&mut self, path: &std::path::Path) -> bool {
+        match crate::state::write_file(self.turn, path, &self.text) {
+            Ok(()) => true,
+            Err(e) => {
+                self.why = e.to_string();
+                false
+            }
+        }
+    }
 }
 
 enum Load {
@@ -70,6 +102,12 @@ pub struct Markers {
     path: Option<PathBuf>,
     others: Vec<(PathBuf, MediaId)>,
     dirty: Option<Instant>,
+    /// Files whose last save failed. Kept (and tried again) also after another
+    /// file was opened, so markers are never dropped silently.
+    unsaved: BTreeMap<PathBuf, Unsaved>,
+    /// When the next try is due, and whether a save is running.
+    retry_at: Option<Instant>,
+    saving: bool,
     selected: Option<u64>,
     focus_comment: bool,
     colour: Colour,
@@ -190,6 +228,9 @@ impl Markers {
             path: None,
             others: Vec::new(),
             dirty: None,
+            unsaved: BTreeMap::new(),
+            retry_at: None,
+            saving: false,
             selected: None,
             focus_comment: false,
             colour: Colour::Red,
@@ -270,6 +311,7 @@ impl Markers {
         self.serial += 1;
         self.load = Load::Loading;
         let (serial, tx, ctx, dir) = (self.serial, self.tx.clone(), ctx.clone(), data_dir(&self.cfg));
+        let unsaved: BTreeMap<PathBuf, String> = self.unsaved.iter().map(|(p, u)| (p.clone(), u.text.clone())).collect();
         std::thread::spawn(move || {
             let msg = match dir {
                 None => Io::Error("Markers: no folder to keep them in (APPDATA is not set)".into()),
@@ -277,7 +319,10 @@ impl Markers {
                     let drives = drive_map();
                     let path = dir.join(id.file_name(&drives));
                     let existed = path.exists();
-                    let file = if existed { MarkerFile::load(&path).map_err(|e| e.to_string()) } else { Ok(MarkerFile::new(id.clone())) };
+                    let file = if let Some(text) = unsaved.get(&path) {
+                        // Newer than what is on disk: its save failed.
+                        MarkerFile::parse(text).map_err(|e| e.to_string())
+                    } else if existed { MarkerFile::load(&path).map_err(|e| e.to_string()) } else { Ok(MarkerFile::new(id.clone())) };
                     let others = if existed { Vec::new() } else { store::find_other_folders(&dir, &id, &drives) };
                     Io::Loaded { serial, media: id, path, file: Box::new(file), others }
                 }
@@ -319,14 +364,31 @@ impl Markers {
                 Io::Import(text) => self.import(&text, env),
                 Io::Message(t) => self.say(t),
                 Io::Error(t) => self.say_err(t),
+                Io::Saved { path, save, ok } => {
+                    self.saving = false;
+                    self.saved(path, save, ok);
+                }
             }
         }
-        if let Some(t) = self.dirty
-            && t.elapsed() >= SAVE_AFTER
+        if let Some(t) = self.dirty {
+            // One save at a time; the end of the running one wakes the UI.
+            if t.elapsed() < SAVE_AFTER {
+                ctx.request_repaint_after(SAVE_AFTER);
+            } else if !self.saving {
+                self.save_in_background(env, ctx);
+            }
+        }
+        if let Some(at) = self.retry_at
+            && !self.saving
         {
-            self.save_in_background(env);
-        } else if self.dirty.is_some() {
-            ctx.request_repaint_after(SAVE_AFTER);
+            let wait = at.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+            } else if let Some((path, save)) = self.unsaved.iter().next() {
+                self.spawn_save(path.clone(), save.clone(), ctx);
+            } else {
+                self.retry_at = None;
+            }
         }
         if self.status.as_ref().is_some_and(|(_, _, t)| t.elapsed() > STATUS_FOR) {
             self.status = None;
@@ -337,30 +399,86 @@ impl Markers {
         self.dirty = Some(Instant::now());
     }
 
-    fn save_in_background(&mut self, env: &Env) {
+    fn save_in_background(&mut self, env: &Env, ctx: &egui::Context) {
         self.dirty = None;
         if let (Some(f), Some(p), Load::Ready) = (&mut self.file, &self.path, &self.load) {
             if let Some(m) = &mut f.media {
                 // Keep the range current for people reading the file.
                 (m.first, m.last) = (env.first, env.last);
             }
-            let (f, p) = (f.clone(), p.clone());
-            std::thread::spawn(move || {
-                if let Err(e) = f.save(&p) {
-                    eprintln!("[lantern] could not write {}: {e}", p.display());
-                }
-            });
+            match f.to_text() {
+                Ok(text) => self.spawn_save(p.clone(), Unsaved::new(text), ctx),
+                Err(e) => self.say_err(format!("Markers not saved: {e}")),
+            }
         }
+    }
+
+    fn spawn_save(&mut self, path: PathBuf, mut save: Unsaved, ctx: &egui::Context) {
+        self.saving = true;
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let ok = save.write(&path);
+            let _ = tx.send(Io::Saved { path, save, ok });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Note how a save went: a failed one is kept and tried again.
+    fn saved(&mut self, path: PathBuf, save: Unsaved, ok: bool) {
+        let newer_failed = self.unsaved.get(&path).is_some_and(|u| u.turn > save.turn);
+        if !newer_failed {
+            if ok {
+                self.unsaved.remove(&path);
+            } else {
+                self.unsaved.insert(path, save);
+            }
+        }
+        self.retry_at = (!self.unsaved.is_empty()).then(|| Instant::now() + RETRY_AFTER);
+    }
+
+    /// Why markers are not on disk, if a save failed (shown until one works).
+    pub fn save_problem(&self) -> Option<String> {
+        let (path, Unsaved { why, .. }) = self.unsaved.iter().next()?;
+        let more = if self.unsaved.len() > 1 { format!(" (and {} more files)", self.unsaved.len() - 1) } else { String::new() };
+        Some(format!("Markers not saved: {why} ({}){more}. Lantern keeps them and tries again.", path.display()))
     }
 
     /// Write a pending change now (switching media, exit).
     pub fn flush(&mut self) {
         if self.dirty.take().is_some()
             && let (Some(f), Some(p), Load::Ready) = (&self.file, &self.path, &self.load)
-            && let Err(e) = f.save(p)
         {
-            eprintln!("[lantern] could not write {}: {e}", p.display());
+            match f.to_text() {
+                Ok(text) => {
+                    let (path, mut save) = (p.clone(), Unsaved::new(text));
+                    let ok = save.write(&path);
+                    self.saved(path, save, ok);
+                }
+                Err(e) => self.say_err(format!("Markers not saved: {e}")),
+            }
         }
+    }
+
+    /// At exit: write everything there is, and what failed before once more. `None` when all of it
+    /// is on disk, else why not.
+    pub fn flush_all(&mut self) -> Option<String> {
+        self.flush();
+        // A save still running may have failed without the app hearing of it.
+        while self.saving {
+            match self.rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(Io::Saved { path, save, ok }) => {
+                    self.saving = false;
+                    self.saved(path, save, ok);
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        for (path, mut save) in std::mem::take(&mut self.unsaved) {
+            let ok = save.write(&path);
+            self.saved(path, save, ok);
+        }
+        self.unsaved.iter().next().map(|(p, u)| format!("{}\n\n{}", p.display(), u.why))
     }
 
     fn ready(&self) -> bool {
@@ -597,6 +715,9 @@ impl Markers {
                 }
             });
         }
+        if let Some(problem) = self.save_problem() {
+            ui.label(RichText::new(problem).color(crate::theme::ERROR_TEXT));
+        }
         if let Some((text, is_err, _)) = &self.status {
             let color = if *is_err { crate::theme::ERROR_TEXT } else { crate::theme::OK_TEXT };
             ui.label(RichText::new(text).small().color(color));
@@ -782,6 +903,29 @@ mod tests {
 
     fn env(tc: Option<Timecode>) -> Env {
         Env { current: 100, fps: 25.0, tc, first: 1, last: 500, range: None }
+    }
+
+    #[test]
+    fn a_failed_save_is_kept_and_written_when_it_works_again() {
+        let dir = std::env::temp_dir().join(format!("lantern-markers-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The folder's name is taken by a file: nothing can be written there.
+        let folder = dir.join("markers");
+        std::fs::write(&folder, "").unwrap();
+        let path = folder.join("reel.lantern-markers.json");
+        let mut m = Markers::new(MarkerSettings::default());
+        (m.file, m.path, m.load) = (Some(MarkerFile::default()), Some(path.clone()), Load::Ready);
+        m.add(&env(None));
+        m.flush();
+        assert!(m.save_problem().is_some(), "shown, not only printed");
+        // Other media is opened: the markers are still kept.
+        m.reset(None);
+        assert!(m.flush_all().is_some());
+        std::fs::remove_file(&folder).unwrap();
+        assert_eq!(m.flush_all(), None);
+        assert_eq!(m.save_problem(), None);
+        assert_eq!(MarkerFile::load(&path).unwrap().markers.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

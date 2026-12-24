@@ -184,6 +184,8 @@ pub struct LanternApp {
     scope_hover_x: Option<f32>,
     /// For building the compare pipeline when B opens.
     render: lantern_render::egui_wgpu::RenderState,
+    /// What the graphics card takes (frames beyond it are covered with the reason).
+    gpu_limits: lantern_render::egui_wgpu::wgpu::Limits,
     /// The metadata panel shows B's frame.
     info_b: bool,
     /// The whole RAM budget; shared between A and B while B is open.
@@ -281,7 +283,7 @@ pub struct LanternApp {
     /// name when B is open; drawn by the bottom bar), and statistics over the marquee.
     probe_size: u32,
     probe_values: crate::settings::ProbeValues,
-    probe_now: Vec<(Option<&'static str>, Vec<f64>)>,
+    probe_now: Vec<(Option<&'static str>, Vec<Option<f64>>)>,
     stats: StatsRunner,
     /// Difference statistics (difference mode) and what the last request was for.
     diff: crate::diff::DiffRunner,
@@ -358,6 +360,7 @@ impl LanternApp {
             scope_key: None,
             scope_hover_x: None,
             render: rs.clone(),
+            gpu_limits: rs.device.limits(),
             info_b: false,
             budget_total,
             movie_budget,
@@ -2075,12 +2078,15 @@ impl LanternApp {
         } else {
             range
         };
-        // With sound, its clock decides the frame (sound never waits for pictures here).
+        // With sound, its clock decides the frame (sound never waits for pictures here). `position`:
+        // the clock in frames, with the fraction, to wake up when the next frame is due.
+        let position;
         let target = if with_sound {
             let Some(heard) = self.sound.frame_now(fps) else {
                 ctx.request_repaint_after(Duration::from_millis(2));
                 return;
             };
+            position = heard;
             let t = heard.floor() as i64;
             if t > range.1 {
                 self.sound.start(range.0, fps);
@@ -2091,22 +2097,24 @@ impl LanternApp {
             }
         } else {
             let origin_i = if skip { d.index(origin) } else { origin };
+            position = (now - t0).as_secs_f64() * fps;
             let t = playback::clock_frame(origin_i, now - t0, fps, dir, range_i);
             // Holding at the newest frame of a scan in progress: the clock stops there, it does
             // not wrap round to the first frame.
             if self.holds_at_live_edge() && t < origin_i { range_i.1 } else { t }
         };
-        // The newest frame A has (and B too, with B open).
+        // The newest frame A has (and B too, with B open). One known to be missing or unreadable
+        // counts: it is shown as such, not passed over with the picture before it left standing.
         let shown = |i: i64| {
             let f = d.frame(i);
-            matches!(self.loader.get(f), FrameState::Ready(_)) && self.b.as_ref().is_none_or(|b| b.compare.ready(f))
+            !matches!(self.loader.get(f), FrameState::Loading | FrameState::NotCached) && self.b.as_ref().is_none_or(|b| b.compare.ready(f))
         };
         if let Some(i) = playback::newest_ready(target, dir, 2 * k, range_i, shown) {
             self.current = d.frame(i);
         }
         let read = playback::grid_at_or_after(target, if skip { d.index(origin) } else { origin }, k, dir);
         self.play.read_head = Some(d.frame(if read > range_i.1 || read < range_i.0 { if dir > 0 { range_i.0 } else { range_i.1 } } else { read }));
-        ctx.request_repaint_after(Duration::from_secs_f64(1.0 / fps.min(playback::MAX_SHOWN_FPS)));
+        ctx.request_repaint_after(playback::until_next_frame(position, fps));
     }
 
     /// Point the loaders (A's and B's) at the current frame, and pick it up if it is in.
@@ -2297,9 +2305,10 @@ impl LanternApp {
         } else {
             self.panel_toggles(ui);
         }
-        if !self.warnings.is_empty() {
-            let text = format!("! {}", if self.warnings.len() == 1 { "1 warning".into() } else { format!("{} warnings", self.warnings.len()) });
-            let snapshot = self.warnings.clone();
+        // Markers that are not on disk stay in the list until they are; the rest can be dismissed.
+        let snapshot: Vec<String> = self.markers.save_problem().into_iter().chain(self.warnings.iter().cloned()).collect();
+        if !snapshot.is_empty() {
+            let text = format!("! {}", if snapshot.len() == 1 { "1 warning".into() } else { format!("{} warnings", snapshot.len()) });
             let mut dismiss = false;
             let mut copy_warn = false;
             let config = egui::containers::menu::MenuConfig::default().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -2997,6 +3006,7 @@ impl LanternApp {
         if let Some(s) = &scan {
             missing.extend(s.gaps.iter().copied());
         }
+        let failed = self.loader.failed_frames();
         let range = (self.range_in.is_some() || self.range_out.is_some()).then(|| self.play_range());
         let ssd = self.session.as_ref().map(|s| s.ssd_runs()).unwrap_or_default();
         let b_line = self.b.as_ref().map(|b| b.compare.timeline());
@@ -3012,7 +3022,7 @@ impl LanternApp {
             Some((frame, tc, fps)) if self.timeline_tc => Scale::Tc { frame, tc, fps },
             _ => Scale::Frames,
         };
-        let data = TimelineData { first, last, current: self.current, cached: &cached, missing: &missing, range, ssd: &ssd, scale, tc, b, marks: &marks };
+        let data = TimelineData { first, last, current: self.current, cached: &cached, missing: &missing, failed: &failed, range, ssd: &ssd, scale, tc, b, marks: &marks };
         match timeline::show(ui, &mut self.timeline, &data) {
             Some(timeline::Pick::A(f)) => {
                 let f = if self.skipping() { playback::nearest_present(f, self.play.direction, (first, last), &self.gap_list) } else { f };
@@ -3186,7 +3196,7 @@ impl LanternApp {
             }
             let colors: &[Color32] = if values.len() == 1 { &[plain] } else { &[theme::CHANNEL_R, theme::CHANNEL_G, theme::CHANNEL_B] };
             for (k, (v, c)) in values.iter().zip(colors).enumerate() {
-                add(&mut job, &format!("{}{}", if k > 0 { "  " } else { "" }, probe::value_text(*v)), *c);
+                add(&mut job, &format!("{}{}", if k > 0 { "  " } else { "" }, v.map_or_else(|| probe::NO_VALUE.to_string(), probe::value_text)), *c);
             }
         }
         let what = match self.probe_values {
@@ -4004,24 +4014,42 @@ impl LanternApp {
         // Status overlays: A's frame missing; B's frame missing (covers B's picture in B mode and
         // side by side, a note in wipe and blend).
         let red = theme::STATUS_ALERT;
-        let cover = |painter: &egui::Painter, area: egui::Rect, centre: egui::Pos2, text: String| {
+        let cover = |painter: &egui::Painter, area: egui::Rect, centre: egui::Pos2, text: String, reason: Option<&str>, color: Color32| {
             painter.rect_filled(area, 0.0, theme::OVERLAY_BG);
-            painter.text(centre, Align2::CENTER_CENTER, text, FontId::proportional(28.0), red);
+            let r = painter.text(centre, Align2::CENTER_CENTER, text, FontId::proportional(28.0), color);
+            if let Some(reason) = reason {
+                let g = painter.layout(reason.to_string(), FontId::proportional(15.0), theme::TEXT_STRONG, (area.width() - 40.0).max(120.0));
+                painter.galley(egui::pos2(centre.x - g.size().x * 0.5, r.bottom() + 8.0), g, theme::TEXT_STRONG);
+            }
         };
-        let missing_now = matches!(state, FrameState::Missing);
-        let b_missing = b_side.filter(|b| matches!(b.state, FrameState::Missing | FrameState::Failed(_))).map(|b| {
-            if b.compare.outside(b.frame) { format!("NO B FRAME (B {})", b.frame) } else { format!("MISSING B FRAME {}", b.frame) }
+        // A frame the graphics card cannot take would leave the one before it standing.
+        let refused = |img: &RawImage| lantern_render::GpuUnpacker::refusal(&self.gpu_limits, &img.info.layout, img.data().len());
+        let bad_a = match state {
+            FrameState::Missing => Some((format!("MISSING FRAME {}", self.current), None, red)),
+            FrameState::Failed(e) => Some((format!("CANNOT READ FRAME {}", self.current), Some(e.clone()), theme::UNREADABLE)),
+            _ => refused(&shown.image).map(|e| (format!("CANNOT SHOW FRAME {}", shown.frame), Some(e), theme::UNREADABLE)),
+        };
+        // Missing or unreadable: there is nothing to wait for.
+        let missing_now = matches!(state, FrameState::Missing | FrameState::Failed(_));
+        let b_missing = b_side.and_then(|b| match &b.state {
+            FrameState::Missing | FrameState::Failed(_) if b.compare.outside(b.frame) => Some((format!("NO B FRAME (B {})", b.frame), None, red)),
+            FrameState::Missing => Some((format!("MISSING B FRAME {}", b.frame), None, red)),
+            FrameState::Failed(e) => Some((format!("CANNOT READ B FRAME {}", b.frame), Some(e.clone()), theme::UNREADABLE)),
+            _ => {
+                let s = b.shown.as_ref()?;
+                refused(&s.image).map(|e| (format!("CANNOT SHOW B FRAME {}", s.frame), Some(e), theme::UNREADABLE))
+            }
         });
-        if missing_now {
-            cover(&painter, place.visible(), main_rect.center(), format!("MISSING FRAME {}", self.current));
+        if let Some((text, reason, color)) = &bad_a {
+            cover(&painter, place.visible(), main_rect.center(), text.clone(), reason.as_deref(), *color);
         }
-        if let Some(text) = &b_missing {
+        if let Some((text, reason, color)) = &b_missing {
             match (b_rect, b_screen) {
-                (Some(br), Some(bp)) => cover(&painter, bp.visible(), br.center(), text.clone()),
-                _ if missing_now => {}
-                _ if mode == CompareMode::B => cover(&painter, place.visible(), main_rect.center(), text.clone()),
+                (Some(br), Some(bp)) => cover(&painter, bp.visible(), br.center(), text.clone(), reason.as_deref(), *color),
+                _ if bad_a.is_some() => {}
+                _ if mode == CompareMode::B => cover(&painter, place.visible(), main_rect.center(), text.clone(), reason.as_deref(), *color),
                 _ => {
-                    painter.text(egui::pos2(main_rect.center().x, main_rect.min.y + 12.0), Align2::CENTER_TOP, text, FontId::proportional(18.0), red);
+                    painter.text(egui::pos2(main_rect.center().x, main_rect.min.y + 12.0), Align2::CENTER_TOP, text, FontId::proportional(18.0), *color);
                 }
             }
         }
@@ -4118,15 +4146,18 @@ impl LanternApp {
                 }
             }
         }
-        // Probe on: always A's values (and B's with B open), 0 where the cursor is not on that
-        // picture, so the bar does not jump.
+        // Probe on: always A's values (and B's with B open), dashes where the cursor is not on that
+        // picture (0 would read as black), so the bar does not jump. No reading either from a
+        // picture that is covered or not the current frame.
         let mut readings = Vec::new();
         if self.show_probe {
-            let zeros = |mono: bool| vec![0.0; if mono { 1 } else { 3 }];
-            readings.push((self.b.is_some().then_some("A"), a_vals.unwrap_or_else(|| zeros(layout.channels.is_mono()))));
+            let none = |mono: bool| vec![None; if mono { 1 } else { 3 }];
+            let some = |v: Vec<f64>| v.into_iter().map(Some).collect::<Vec<_>>();
+            let a_vals = a_vals.filter(|_| bad_a.is_none());
+            readings.push((self.b.is_some().then_some("A"), a_vals.map_or_else(|| none(layout.channels.is_mono()), some)));
             if self.b.is_some() {
                 let b_mono = b_view.is_some_and(|(bs, ..)| bs.image.info.layout.channels.is_mono());
-                readings.push((Some("B"), b_vals.unwrap_or_else(|| zeros(b_mono))));
+                readings.push((Some("B"), b_vals.map_or_else(|| none(b_mono), some)));
             }
         }
         // The bottom bar was drawn before the viewer: draw again when what it shows changed.
@@ -4386,6 +4417,7 @@ impl eframe::App for LanternApp {
         self.warnings.extend(lut_msgs);
         let still_msgs = self.stills.poll(&ctx);
         self.warnings.extend(still_msgs);
+        self.warnings.extend(crate::state::take_failures());
         self.handle_keys(ui);
         self.refresh_gaps();
         self.follow_live_edge(&ctx);
@@ -4498,7 +4530,11 @@ impl eframe::App for LanternApp {
     /// A layout change made in the last second is written now (a background write might not
     /// finish before the process ends).
     fn on_exit(&mut self) {
-        self.markers.flush();
+        while let Some(why) = self.markers.flush_all() {
+            if !crate::ask_retry(&format!("The markers could not be saved:\n\n{why}\n\nTry again? Cancel closes Lantern without them.")) {
+                break;
+            }
+        }
         if self.session.is_some() {
             self.playlist.leave_a(self.current);
         }

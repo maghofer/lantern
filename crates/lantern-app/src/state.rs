@@ -5,7 +5,7 @@
 //! A missing or broken file just means "nothing remembered". `[startup] restore = "default"` in
 //! the settings makes Lantern ignore all of it except the volume at start (it is still written).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -247,23 +247,54 @@ pub(crate) fn next_turn() -> u64 {
 
 /// Writes one at a time (they share the temporary file). A save that comes after a newer one of
 /// the same file is dropped, so the newest state always stays.
-pub(crate) fn write(turn: u64, path: &Path, text: &str) {
+pub(crate) fn write_file(turn: u64, path: &Path, text: &str) -> std::io::Result<()> {
     /// The newest turn written to each file; held for the whole write.
     static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
     let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     let newest = written.entry(path.to_path_buf()).or_default();
     if turn < *newest {
-        return;
+        return Ok(());
     }
-    *newest = turn;
     // Another Lantern may be saving too: its temporary file has another name.
-    let tmp = path.with_extension(format!("{}.toml.tmp", std::process::id()));
-    let r = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&tmp, text)).and_then(|_| std::fs::rename(&tmp, path));
-    if let Err(e) = r
-        && std::env::var_os("LANTERN_TRACE").is_some()
-    {
-        eprintln!("[lantern] could not write {}: {e}", path.display());
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
     }
+    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    *newest = turn;
+    Ok(())
+}
+
+/// Files that could not be written: once each, until a write works again.
+#[derive(Default)]
+struct Failures {
+    failing: BTreeSet<PathBuf>,
+    new: Vec<String>,
+}
+
+static FAILURES: Mutex<Failures> = Mutex::new(Failures { failing: BTreeSet::new(), new: Vec::new() });
+
+/// [`write_file`] for what Lantern remembers by itself; a failure goes to [`take_failures`].
+pub(crate) fn write(turn: u64, path: &Path, text: &str) {
+    let r = write_file(turn, path, text);
+    let mut f = FAILURES.lock().unwrap_or_else(|e| e.into_inner());
+    match r {
+        Ok(()) => {
+            f.failing.remove(path);
+        }
+        Err(e) => {
+            if f.failing.insert(path.to_path_buf()) {
+                f.new.push(format!("Could not write {}: {e}. Changes are not remembered until this works again.", path.display()));
+            }
+        }
+    }
+}
+
+/// Failed writes not reported yet (for the warnings in the top bar).
+pub fn take_failures() -> Vec<String> {
+    std::mem::take(&mut FAILURES.lock().unwrap_or_else(|e| e.into_inner()).new)
 }
 
 /// A TOML basic string.
@@ -356,6 +387,24 @@ mod tests {
         assert_eq!(State::load(&path), State::default());
         std::fs::write(&path, "lut = [").unwrap();
         assert_eq!(State::load(&path), State::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_is_reported_once_and_again_after_it_worked() {
+        let dir = std::env::temp_dir().join(format!("lantern-state-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The folder's name is taken by a file: nothing can be written there.
+        let folder = dir.join("taken");
+        std::fs::write(&folder, "").unwrap();
+        let path = folder.join("state.toml");
+        let mine = || take_failures().into_iter().filter(|w| w.contains("lantern-state-fail")).count();
+        write(next_turn(), &path, "a");
+        write(next_turn(), &path, "b");
+        assert_eq!(mine(), 1, "said once, not at every save");
+        std::fs::remove_file(&folder).unwrap();
+        write(next_turn(), &path, "c");
+        assert_eq!((mine(), std::fs::read_to_string(&path).unwrap().as_str()), (0, "c"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -88,6 +88,8 @@ pub const WARN_TEXT: Color32 = Color32::from_rgb(232, 166, 62);
 pub const ERROR_TEXT: Color32 = Color32::from_rgb(228, 104, 96);
 /// Solid signal red for missing-frame bars, audio clipping, MISSING FRAME covers and LIVE badges.
 pub const STATUS_ALERT: Color32 = Color32::from_rgb(218, 72, 62);
+/// Frames that are there but cannot be read (timeline, cover): apart from the missing ones' red.
+pub const UNREADABLE: Color32 = Color32::from_rgb(214, 96, 178);
 /// Confirmations, clean check summaries, copied notes.
 pub const OK_TEXT: Color32 = Color32::from_rgb(132, 196, 142);
 

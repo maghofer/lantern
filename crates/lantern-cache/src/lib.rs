@@ -515,10 +515,12 @@ impl Loader {
     /// Cached and missing frame numbers (for the timeline).
     pub fn cached_frames(&self) -> (Vec<i64>, Vec<i64>) {
         let s = self.shared.state.lock();
-        (
-            s.cached.keys().copied().collect(),
-            s.missing.iter().chain(s.failed.keys()).copied().collect(),
-        )
+        (s.cached.keys().copied().collect(), s.missing.iter().copied().collect())
+    }
+
+    /// Frames that are there but could not be read.
+    pub fn failed_frames(&self) -> Vec<i64> {
+        self.shared.state.lock().failed.keys().copied().collect()
     }
 
     pub fn stats(&self) -> CacheStats {

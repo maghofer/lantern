@@ -140,13 +140,18 @@ impl MarkerFile {
         Self::parse(&std::fs::read_to_string(path)?)
     }
 
+    /// The file's text.
+    pub fn to_text(&self) -> Result<String, StoreError> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
     /// Written to a temporary file next to `path` and renamed over it: a crash never leaves half a file.
     pub fn save(&self, path: &Path) -> Result<(), StoreError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::write(&tmp, self.to_text()?)?;
         std::fs::rename(&tmp, path).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })?;

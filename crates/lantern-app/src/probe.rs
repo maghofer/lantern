@@ -78,6 +78,9 @@ pub fn probe(layout: &PixelLayout, data: &[u8], x: u32, y: u32, size: u32, look:
     Probe { area: PxRect { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, count, rgb: rgb.map(|s| s / k), shown: shown.map(|s| s / k) }
 }
 
+/// In place of a value: as wide as one.
+pub const NO_VALUE: &str = "   -  ";
+
 /// Four decimals, as the bottom bar shows a value.
 pub fn value_text(v: f64) -> String {
     format!("{v:.4}")

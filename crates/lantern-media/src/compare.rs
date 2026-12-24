@@ -286,6 +286,7 @@ impl Compare {
         let synced = Mapping { offset: 0, ..self.mapping };
         let to_a = |b: i64| synced.a_frame(b).expect("not a still");
         let (cached, mut missing) = self.loader.cached_frames();
+        missing.extend(self.loader.failed_frames());
         let info = self.session.scan_info();
         missing.extend(info.gaps.iter().copied());
         // Frames tried past B's ends before the listing finished are not gaps: outside B.

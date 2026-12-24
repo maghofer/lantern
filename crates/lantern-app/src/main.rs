@@ -297,6 +297,15 @@ impl Opener {
     }
 }
 
+/// A message with Retry and Cancel, for when the window is closing already. True for Retry.
+pub fn ask_retry(text: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDRETRY, MB_ICONWARNING, MB_RETRYCANCEL, MB_SETFOREGROUND, MB_TASKMODAL, MessageBoxW};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide("Lantern"));
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_RETRYCANCEL | MB_ICONWARNING | MB_TASKMODAL | MB_SETFOREGROUND) == IDRETRY }
+}
+
 /// The Win32 window handle, for focusing the window from the instance thread.
 fn native_window(cc: &eframe::CreationContext) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};

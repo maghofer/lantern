@@ -345,6 +345,24 @@ impl GpuUnpacker {
         l.max_storage_buffer_binding_size.min(l.max_buffer_size)
     }
 
+    /// Why a frame of this layout and size (bytes) cannot be shown on this device; `None` if it can.
+    pub fn refusal(limits: &wgpu::Limits, l: &PixelLayout, bytes: usize) -> Option<String> {
+        let dims = limits.max_texture_dimension_2d;
+        let len = (l.data_len().next_multiple_of(4)).min(bytes) as u64;
+        let max = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        if len == 0 {
+            Some("it has no picture data".into())
+        } else if l.width > dims || l.height > dims {
+            Some(format!("{} x {} is larger than the {dims} x {dims} the graphics card takes", l.width, l.height))
+        } else if len > max {
+            Some(format!("{} MB in one frame is more than the {} MB the graphics card takes", len / 1_000_000, max / 1_000_000))
+        } else if !l.is_supported() {
+            Some(format!("Lantern cannot show this pixel format ({})", l.describe()))
+        } else {
+            None
+        }
+    }
+
     /// Record the upload and unpack of `img` into `encoder`. Returns false if the frame cannot be
     /// unpacked on this device (unsupported layout or too large).
     pub fn unpack(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, img: &RawImage) -> bool {
@@ -355,11 +373,7 @@ impl GpuUnpacker {
     pub fn unpack_with(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, img: &RawImage, deinterlace: Deinterlace) -> bool {
         let l = &img.info.layout;
         let len = (l.data_len().next_multiple_of(4)).min(img.data().len()) as u64;
-        if !l.is_supported() || len == 0 || len > Self::max_frame_bytes(device) {
-            return false;
-        }
-        let dims = device.limits().max_texture_dimension_2d;
-        if l.width > dims || l.height > dims {
+        if Self::refusal(&device.limits(), l, img.data().len()).is_some() {
             return false;
         }
 

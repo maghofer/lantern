@@ -71,6 +71,17 @@ pub fn clock_frame(origin: i64, elapsed: Duration, fps: f64, direction: i64, ran
     lo + (origin - lo + direction.signum() * steps).rem_euclid(len)
 }
 
+/// How long until the clock reaches its next frame, `position` being where it is now, in frames
+/// (with the fraction). Rates above [`MAX_SHOWN_FPS`] are shown at that rate.
+pub fn until_next_frame(position: f64, fps: f64) -> Duration {
+    if fps > MAX_SHOWN_FPS {
+        return Duration::from_secs_f64(1.0 / MAX_SHOWN_FPS);
+    }
+    let left = 1.0 - (position - position.floor());
+    // A little past the edge, so the clock has surely moved on.
+    Duration::from_secs_f64(left / fps.max(0.1)) + Duration::from_micros(200)
+}
+
 /// First frame of the read grid (`origin` + multiples of `stride`) at or after `target` in the
 /// play direction.
 pub fn grid_at_or_after(target: i64, origin: i64, stride: i64, direction: i64) -> i64 {
@@ -81,8 +92,8 @@ pub fn grid_at_or_after(target: i64, origin: i64, stride: i64, direction: i64) -
     origin + dir * steps * k
 }
 
-/// Drop-frame display: the newest ready frame at or before `target`, looking back at most
-/// `lookback` frames; `None` if there is none (keep showing what is on screen).
+/// Drop-frame display: the newest frame at or before `target` that is `ready` (its picture is in, or
+/// it is known to be missing or unreadable, which is shown too), looking back at most `lookback` frames; `None` if there is none (keep showing what is on screen).
 pub fn newest_ready(target: i64, direction: i64, lookback: i64, range: (i64, i64), ready: impl Fn(i64) -> bool) -> Option<i64> {
     let dir = if direction < 0 { -1 } else { 1 };
     (0..=lookback.max(0)).map(|i| target - dir * i).take_while(|f| *f >= range.0 && *f <= range.1).find(|f| ready(*f))
@@ -237,6 +248,17 @@ mod tests {
         assert_eq!(newest_ready(105, 1, 1, (0, 999), ready), None);
         assert_eq!(newest_ready(101, -1, 6, (0, 999), ready), Some(103));
         assert_eq!(newest_ready(1, 1, 6, (0, 999), |_| false), None);
+    }
+
+    #[test]
+    fn wakes_when_the_next_frame_is_due() {
+        let ms = |p, fps| until_next_frame(p, fps).as_secs_f64() * 1000.0;
+        // 24 fps, half way through frame 10: half a frame left, not a whole one.
+        assert!((ms(10.5, 24.0) - 20.83).abs() < 0.5);
+        assert!((ms(10.0, 24.0) - 41.67).abs() < 0.5);
+        assert!(ms(10.999, 24.0) < 1.0);
+        // Shuttling at 32x: as often as pictures are shown.
+        assert!((ms(3.2, 768.0) - 1000.0 / MAX_SHOWN_FPS).abs() < 0.1);
     }
     #[test]
     fn next_present_passes_gaps_and_loops() {
