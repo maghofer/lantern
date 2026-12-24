@@ -4,3 +4,4 @@
 *.gray12le binary
 *.gbrp10le binary
 crates/lantern-markers/tests/fixtures/*.edl -text
+*.sh text eol=lf

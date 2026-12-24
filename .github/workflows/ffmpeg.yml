@@ -1,0 +1,54 @@
+# Builds the FFmpeg DLLs Lantern ships and puts them, with their sources, into a release of their
+# own. Runs only for a tag "ffmpeg-<version>" (the version in scripts/build-ffmpeg.sh), or by hand
+# to try a change (then the files are only attached to the run).
+name: FFmpeg
+
+on:
+  push:
+    tags: ["ffmpeg-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the cross compiler
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nasm meson ninja-build pkg-config zip
+      - name: Build
+        run: scripts/build-ffmpeg.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffmpeg
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/ffmpeg-')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg
+          path: out
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          test -f "out/$TAG-win64.zip" || { echo "the tag does not match the version in build-ffmpeg.sh"; exit 1; }
+          gh release create "$TAG" out/* --verify-tag --latest=false --title "FFmpeg for Lantern (${TAG#ffmpeg-})" \
+            --notes "The FFmpeg DLLs that Lantern is built with, and their complete source. LGPL 2.1 or later. This is not Lantern itself."
