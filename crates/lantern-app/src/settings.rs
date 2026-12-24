@@ -430,6 +430,18 @@ pub struct AppSettings {
     pub single_instance: bool,
     /// The window title shows the full path of what is open (else only its name).
     pub full_path_in_title: bool,
+    /// The keys `[keys]` starts from.
+    pub keymap: KeymapChoice,
+}
+
+/// Which set of keys (see `keymap.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeymapChoice {
+    #[default]
+    Lantern,
+    /// The keys of the versions before the new key map.
+    Classic,
 }
 
 impl Default for CacheSettings {
@@ -441,7 +453,7 @@ impl Default for CacheSettings {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { single_instance: true, full_path_in_title: true }
+        Self { single_instance: true, full_path_in_title: true, keymap: KeymapChoice::Lantern }
     }
 }
 
@@ -463,16 +475,19 @@ read_threads = 4
 single_instance = true
 # The window title shows the full path of what is open (false: only the file or sequence name).
 full_path_in_title = true
+# The keys: "lantern", or "classic" (those of earlier versions; functions that came later may have
+# none there, and are in the search: Ctrl+K). [keys] below changes single keys of either.
+keymap = "lantern"
 
 [playback]
-# "Show all frames" when Lantern starts (M toggles it; with restore = "last" it starts as last left):
+# "Show all frames" when Lantern starts (Shift+L toggles it; with restore = "last" it starts as last left):
 #   true:  show every frame; when storage is slower than the frame rate, playback slows down with it
 #   false: keep realtime and skip the frames that would come too late. Frames already buffered
 #          ahead (green on the timeline) play in full, so waiting a moment before Play is fluid.
 all_frames = false
 # Frames missing from a sequence: "show" them (a missing-frame picture, playback pauses on it) or
 # "skip" them: playback and stepping jump over the gaps, so a gapped sequence plays as one
-# continuous sequence (frame numbers and timecode stay the real ones). K toggles it; with B open a
+# continuous sequence (frame numbers and timecode stay the real ones). Shift+K toggles it; with B open a
 # frame is skipped when either side is missing it. Sound is off while skipping over gaps.
 gaps = "show"
 # Clicking or dragging on the timeline while playing: true = playback goes on from the new frame,
@@ -516,7 +531,7 @@ path = ""
 max_gb = 500
 
 [lut]
-# Folder with .cube / .3dl LUTs (subfolders too) for the LUT menu and Shift+L / Ctrl+L.
+# Folder with .cube / .3dl LUTs (subfolders too) for the LUT menu and Shift+U / Ctrl+U.
 # Empty = no list; "Open LUT…" in the menu still works. Example: folder = 'U:\LUTs'
 folder = ""
 
@@ -540,7 +555,7 @@ values = "original"
 restore = "last"
 
 [scopes]
-# The scope panel (O) at first start, and at every start with restore = "default".
+# The scopes (Ctrl+1) at first start, and at every start with restore = "default".
 histogram = true
 waveform = true
 vectorscope = false
@@ -572,7 +587,7 @@ csv_separator = ";"
 show_on_timeline = true
 
 [check]
-# The sequence check (Check panel, Shift+N; run it with Ctrl+Shift+K):
+# The sequence check (Check panel, Ctrl+3; run it with F7):
 #   when:  "on-demand" (only when asked) or "on-open" (by itself once a sequence is listed)
 #   level: "quick" (the folder listing only: missing frames, empty files, files of another size)
 #          or "full" (also the header of every DPX file: cut-off files, other size or bit depth,
@@ -591,59 +606,71 @@ folder = ""
 # Change a key by removing the # and editing it. A list gives one action several keys, e.g.
 #   play = ["Space", "J"]
 # Modifiers: Ctrl, Shift, Alt (e.g. "Ctrl+Shift+O"). A key used here is taken away from
-# whatever action had it before. Press F1 in Lantern to see the keys in use.
+# whatever action had it before. Press F1 in Lantern to see the keys in use. Below are the keys of
+# keymap = "lantern".
 # step-forward = "Right"
 # step-back = "Left"
 # step-forward-10 = "Shift+Right"
 # step-back-10 = "Shift+Left"
 # first-frame = "Home"
 # last-frame = "End"
+# go-to = "Ctrl+G"
+# go-in = "Shift+I"
+# go-out = "Shift+O"
+# previous-problem = "Shift+Up"
+# next-problem = "Shift+Down"
 # play = "Space"
 # play-reverse = "Shift+Space"
 # shuttle-reverse = "J"
 # stop = "K"
 # shuttle-forward = "L"
-# all-frames = "Shift+A"
+# all-frames = "Shift+L"
 # set-in = "I"
 # set-out = "O"
-# clear-in-out = "Shift+X"
-# volume-up = "Up"
-# volume-down = "Down"
-# mute = "M"
+# clear-in-out = "Ctrl+Shift+X"
+# volume-up = "Alt+Up"
+# volume-down = "Alt+Down"
+# mute = "Alt+M"
 # audio-later = "Alt+Right"
 # audio-earlier = "Alt+Left"
-# attach-audio = "Ctrl+Shift+A"
+# attach-audio = "Alt+A"
 # channel-red = "R"
 # channel-green = "G"
 # channel-blue = "B"
 # channel-alpha = "A"
 # channel-luma = "Y"
 # channel-rgb = "C"
-# exposure-up = "]"
-# exposure-down = "["
+# exposure-up = ["+", "="]
+# exposure-down = "-"
 # exposure-reset = "0"
+# invert = "N"
+# neutral = "Backspace"
 # view-next = "V"
 # lut-toggle = "U"
-# lut-next = "Shift+L"
-# lut-previous = "Ctrl+L"
-# lut-open = "Ctrl+Shift+L"
+# lut-next = "Shift+U"
+# lut-previous = "Ctrl+U"
+# lut-open = "Ctrl+Shift+U"
 # clear-marquee = "Escape"
-# marquee-overlay = "H"
-# copy-marquee = "Ctrl+Alt+C"
+# marquee-overlay = "Shift+H"
+# copy-marquee = "Ctrl+Shift+M"
 # copy-frame = "Ctrl+C"
 # copy-timecode = "Ctrl+Shift+C"
 # crop-to-marquee = "Shift+C"
-# still = "F12"
+# still = ["Ctrl+S", "F12"]
 # fit = "F"
 # zoom-100 = "1"
 # zoom-200 = "2"
 # probe-size = "Shift+P"
 # fullscreen = "F11"
 # always-on-top = "Ctrl+T"
-# toggle-info = "Shift+I"
-# toggle-scopes = "Shift+O"
-# toggle-hud = "Tab"
+# toggle-info = "Ctrl+4"
+# toggle-scopes = "Ctrl+1"
+# toggle-hud = "Ctrl+H"
+# scopes-window = "Ctrl+Shift+1"
+# toggle-disc = "Ctrl+6"
+# hide-ui = "H"
 # toggle-probe = "P"
+# search = "Ctrl+K"
 # show-keys = "F1"
 # open = "Ctrl+O"
 # open-folder = "Ctrl+Shift+O"
@@ -663,18 +690,20 @@ folder = ""
 # b-earlier = "Ctrl+Left"
 # b-later-10 = "Ctrl+Shift+Right"
 # b-earlier-10 = "Ctrl+Shift+Left"
-# add-marker = "Enter"
-# next-marker = "Alt+Down"
-# previous-marker = "Alt+Up"
-# toggle-markers = "N"
-# toggle-check = "Shift+N"
-# toggle-playlist = "Ctrl+P"
+# add-marker = ["M", "Enter"]
+# edit-marker = "Shift+M"
+# undo-markers = "Ctrl+Z"
+# next-marker = "Down"
+# previous-marker = "Up"
+# toggle-markers = "Ctrl+2"
+# toggle-check = "Ctrl+3"
+# toggle-playlist = "Ctrl+5"
 # playlist-next = "PageDown"
 # playlist-previous = "PageUp"
 # open-settings = "Ctrl+,"
 # skip-gaps = "Shift+K"
 # toggle-watch = "F5"
-# run-check = "Ctrl+Shift+K"
+# run-check = "F7"
 "#;
 
 /// Settings plus anything the user should know about them.
@@ -810,8 +839,9 @@ mod tests {
         use crate::keymap::{Action, Keymap};
         let km = Keymap::default();
         for a in Action::ALL {
-            let keys = if km.chords(*a).is_empty() { String::new() } else { km.keys_text(*a) };
-            let line = format!("# {} = \"{keys}\"", a.name());
+            let quoted: Vec<String> = km.chords(*a).iter().map(|c| format!("\"{c}\"")).collect();
+            let keys = if quoted.len() == 1 { quoted[0].clone() } else { format!("[{}]", quoted.join(", ")) };
+            let line = format!("# {} = {keys}\n", a.name());
             assert!(TEMPLATE.contains(&line), "template is missing: {line}");
         }
     }

@@ -94,8 +94,8 @@ pub fn schema() -> Vec<Group> {
     let f = |path, label, help, kind, apply, get: fn(&Settings) -> Val| Field { path, label, help, kind, apply, get };
     vec![
         Group { title: "Playback", fields: vec![
-            f("playback.all_frames", "Show all frames", "On: show every frame, slowing down when storage is slower than the frame rate. Off: keep realtime, skipping frames that come too late (M toggles it; the start-up default is here).", Kind::Bool, Restart, |s| Val::Bool(s.playback.all_frames)),
-            f("playback.gaps", "Gaps in a sequence", "show: a missing-frame picture. skip: play a gapped sequence as one continuous one (K toggles it; the start-up default is here).", Kind::Choice(&["show", "skip"]), Restart, |s| name(s.playback.gaps)),
+            f("playback.all_frames", "Show all frames", "On: show every frame, slowing down when storage is slower than the frame rate. Off: keep realtime, skipping frames that come too late (Shift+L toggles it; the start-up default is here).", Kind::Bool, Restart, |s| Val::Bool(s.playback.all_frames)),
+            f("playback.gaps", "Gaps in a sequence", "show: a missing-frame picture. skip: play a gapped sequence as one continuous one (Shift+K toggles it; the start-up default is here).", Kind::Choice(&["show", "skip"]), Restart, |s| name(s.playback.gaps)),
             f("playback.keep_playing_on_seek", "Keep playing when clicking the timeline", "On: clicking or dragging on the timeline while playing goes on playing from there. Off: it stops playback.", Kind::Bool, Now, |s| Val::Bool(s.playback.keep_playing_on_seek)),
             f("playback.play_on_open", "Play on open", "Start playing as soon as a file or folder is opened.", Kind::Bool, Now, |s| Val::Bool(s.playback.play_on_open)),
             f("live.watch", "Follow scans in progress", "auto: listen for a minute after opening and keep following while new frames come. always: until closed. off: only when switched on (F5, or the watch button in the bottom bar). The folder is watched with change notifications, never listed again.", Kind::Choice(&["auto", "always", "off"]), Now, |s| name(s.live.watch)),
@@ -120,6 +120,9 @@ pub fn schema() -> Vec<Group> {
             f("app.full_path_in_title", "Full path in the title bar", "On: the window title shows the folder and file (or sequence) open. Off: only the name.", Kind::Bool, Now, |s| Val::Bool(s.app.full_path_in_title)),
             f("lut.folder", "LUT folder", "The LUT menu lists the .cube and .3dl files in it.", Kind::Folder, Restart, |s| Val::Text(s.lut.folder.clone())),
         ]},
+        Group { title: "Key map", fields: vec![
+            f("app.keymap", "Keys", "lantern: Lantern's keys. classic: the keys of earlier versions; functions that came later may have none there (Ctrl+K finds them). Keys you changed yourself stay as you set them.", Kind::Choice(&["lantern", "classic"]), Now, |s| name(s.app.keymap)),
+        ]},
         Group { title: "Scope defaults", fields: vec![
             f("scopes.histogram", "Histogram", "", Kind::Bool, Restart, |s| Val::Bool(s.scopes.histogram)),
             f("scopes.waveform", "Waveform", "", Kind::Bool, Restart, |s| Val::Bool(s.scopes.waveform)),
@@ -135,7 +138,7 @@ pub fn schema() -> Vec<Group> {
             f("compare.threshold", "Difference threshold", "0 to 1, for marking the pixels above it.", Kind::Float { min: 0.0, max: 1.0 }, Restart, |s| Val::Float(s.compare.threshold as f64)),
         ]},
         Group { title: "Sequence check", fields: vec![
-            f("check.when", "Run the check", "on-demand: when asked (Ctrl+Shift+K or the Check panel). on-open: by itself once a sequence is listed.", Kind::Choice(&["on-demand", "on-open"]), Now, |s| name(s.check.when)),
+            f("check.when", "Run the check", "on-demand: when asked (F7 or the Check panel). on-open: by itself once a sequence is listed.", Kind::Choice(&["on-demand", "on-open"]), Now, |s| name(s.check.when)),
             f("check.level", "What it looks at", "quick: the folder listing only (missing frames, empty files, other file sizes). full: also the header of every DPX file (cut-off files, other size or bit depth, timecode and keycode jumps).", Kind::Choice(&["quick", "full"]), Now, |s| name(s.check.level)),
         ]},
         Group { title: "Markers", fields: vec![

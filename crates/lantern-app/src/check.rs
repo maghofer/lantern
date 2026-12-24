@@ -1,5 +1,5 @@
 //! The sequence integrity check in the app: running `lantern-check` on a low-priority thread that
-//! waits while playing, and its panel (Shift+N).
+//! waits while playing, and its panel.
 //!
 //! The check never competes with playback: its readers are below normal priority and block while
 //! the playhead is running, and a different sequence cancels it. Findings can become markers
@@ -43,6 +43,23 @@ pub struct Check {
 fn key_of(s: &Session) -> Option<String> {
     let p = s.pattern.as_ref().filter(|_| !s.is_movie())?;
     Some(format!("{}|{}|{}", p.dir.display(), p.prefix, p.suffix))
+}
+
+/// The places to go through for "next problem": `frames` (single ones, in any order) joined into
+/// runs, and `spans`; sorted, each start once (with its longest run).
+pub fn problems(mut frames: Vec<i64>, mut spans: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    frames.sort_unstable();
+    let mut runs: Vec<(i64, i64)> = Vec::new();
+    for f in frames {
+        match runs.last_mut() {
+            Some((_, last)) if *last == f || *last + 1 == f => *last = f,
+            _ => runs.push((f, f)),
+        }
+    }
+    spans.extend(runs);
+    spans.sort_unstable_by_key(|&(first, last)| (first, std::cmp::Reverse(last)));
+    spans.dedup_by_key(|(first, _)| *first);
+    spans
 }
 
 fn lower_priority() {
@@ -201,6 +218,12 @@ impl Check {
             .collect()
     }
 
+    /// Everything the check found, as (first, last frame).
+    pub fn findings(&self) -> Vec<(i64, i64)> {
+        let State::Done(r, _) = &self.state else { return Vec::new() };
+        r.findings.iter().map(|f| (f.first, f.last)).collect()
+    }
+
     /// The Check panel. Returns a frame to go to.
     pub fn panel(&mut self, ui: &mut Ui, session: Option<&Session>, markers: &mut Markers, ctx: &egui::Context) -> Option<i64> {
         let mut goto = None;
@@ -312,5 +335,18 @@ impl Check {
             self.status = Some(if added == 1 { "Marker added".into() } else { "Already a marker there".into() });
         }
         goto
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn problems_are_runs_and_findings_in_order() {
+        // A gap, an unreadable frame, a frame listed twice; findings inside and outside the gap.
+        let p = problems(vec![12, 40, 10, 11, 40], vec![(10, 10), (60, 60), (5, 90)]);
+        assert_eq!(p, vec![(5, 90), (10, 12), (40, 40), (60, 60)]);
+        assert!(problems(Vec::new(), Vec::new()).is_empty());
     }
 }

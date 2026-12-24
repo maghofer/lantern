@@ -83,6 +83,19 @@ impl Unsaved {
     }
 }
 
+/// The markers before a change, for [`Markers::undo`].
+struct Undo {
+    before: MarkerFile,
+    what: &'static str,
+    /// The marker typed or dragged in: more of the same soon after belongs to this step.
+    editing: Option<u64>,
+    at: Instant,
+}
+
+/// Steps kept, and the pause after which more typing in a marker is a step of its own.
+const UNDO_STEPS: usize = 100;
+const UNDO_PAUSE: Duration = Duration::from_secs(2);
+
 enum Load {
     None,
     Loading,
@@ -102,6 +115,9 @@ pub struct Markers {
     path: Option<PathBuf>,
     others: Vec<(PathBuf, MediaId)>,
     dirty: Option<Instant>,
+    undo: Vec<Undo>,
+    /// The key that adds a marker, for the hint in an empty list.
+    pub add_key: String,
     /// Files whose last save failed. Kept (and tried again) also after another
     /// file was opened, so markers are never dropped silently.
     unsaved: BTreeMap<PathBuf, Unsaved>,
@@ -228,6 +244,8 @@ impl Markers {
             path: None,
             others: Vec::new(),
             dirty: None,
+            undo: Vec::new(),
+            add_key: String::new(),
             unsaved: BTreeMap::new(),
             retry_at: None,
             saving: false,
@@ -337,6 +355,7 @@ impl Markers {
         self.file = None;
         self.path = None;
         self.others.clear();
+        self.undo.clear();
         self.dirty = None;
         self.selected = None;
         self.load = Load::None;
@@ -397,6 +416,47 @@ impl Markers {
 
     fn touch(&mut self) {
         self.dirty = Some(Instant::now());
+    }
+
+    /// Call before every change: keeps the markers as they are now, for [`Self::undo`].
+    fn before(&mut self, what: &'static str, editing: Option<u64>) {
+        let Some(file) = &self.file else { return };
+        if let Some(last) = self.undo.last_mut()
+            && editing.is_some()
+            && last.editing == editing
+            && last.what == what
+            && last.at.elapsed() < UNDO_PAUSE
+        {
+            last.at = Instant::now();
+            return;
+        }
+        if self.undo.len() == UNDO_STEPS {
+            self.undo.remove(0);
+        }
+        self.undo.push(Undo { before: file.clone(), what, editing, at: Instant::now() });
+    }
+
+    /// Take the last change back. Says what it was, or that there is nothing to take back.
+    pub fn undo(&mut self) -> String {
+        let Some(step) = self.undo.pop() else { return "No marker change to undo".into() };
+        self.start_tc_edit = step.before.start_tc.clone().unwrap_or_default();
+        if self.selected.is_some_and(|id| step.before.get(id).is_none()) {
+            self.selected = None;
+        }
+        self.file = Some(step.before);
+        self.touch();
+        let text = format!("Undone: {}", step.what);
+        self.say(text.clone());
+        text
+    }
+
+    /// Select the marker at `frame` and put the cursor in its comment; false if there is none.
+    pub fn edit_at(&mut self, frame: i64) -> bool {
+        let Some((id, colour)) = self.file.as_ref().and_then(|f| f.at(frame)).map(|m| (m.id, m.colour)) else { return false };
+        (self.selected, self.colour, self.focus_comment) = (Some(id), colour, true);
+        self.filter.clear();
+        self.colour_filter = None;
+        true
     }
 
     fn save_in_background(&mut self, env: &Env, ctx: &egui::Context) {
@@ -487,17 +547,18 @@ impl Markers {
 
     // --- Adding and moving -------------------------------------------------------------------
 
-    /// A marker at the playhead, or over the in/out range when one is set. Opens the panel and
-    /// puts the cursor in its comment.
-    pub fn add(&mut self, env: &Env) {
+    /// A marker at the playhead, or over the in/out range when one is set; `edit` puts the cursor
+    /// in its comment. False if there is nowhere to put it (the panel says why).
+    pub fn add(&mut self, env: &Env, edit: bool) -> bool {
         if !self.ready() {
             match self.load {
                 Load::None => self.say_err("Open media before adding a marker"),
                 Load::Failed(_) => self.say_err("Markers file could not be read"),
                 _ => self.say_err("Markers are still loading"),
             }
-            return;
+            return false;
         }
+        self.before("adding a marker", None);
         let (frame, duration) = match env.range {
             Some((a, b)) => (a, b - a + 1),
             None => (env.current, 1),
@@ -507,22 +568,32 @@ impl Markers {
         let id = file.add(Marker { duration, ..Marker::new(frame, colour) });
         file.edit(id, |m| m.name = format!("Marker {id}"));
         self.selected = Some(id);
-        self.focus_comment = true;
-        self.show = true;
+        self.focus_comment = edit;
         self.filter.clear();
         self.colour_filter = None;
         self.touch();
+        true
     }
 
     /// Add markers made elsewhere (check findings); those already there are skipped. Returns
     /// (added, already there).
     pub fn add_many(&mut self, ms: Vec<Marker>) -> (usize, usize) {
-        let Some(file) = self.file.as_mut().filter(|_| matches!(self.load, Load::Ready)) else { return (0, 0) };
-        let r = file.merge(ms);
-        if r.0 > 0 {
-            self.dirty = Some(Instant::now());
+        if !self.ready() {
+            return (0, 0);
         }
+        self.before("adding markers", None);
+        let r = self.file.as_mut().map_or((0, 0), |f| f.merge(ms));
+        self.merged(r.0);
         r
+    }
+
+    /// After a merge that added `n` markers: to be saved, or no step to undo if it added none.
+    fn merged(&mut self, n: usize) {
+        if n > 0 {
+            self.touch();
+        } else {
+            self.undo.pop();
+        }
     }
 
     pub fn next_frame(&self, from: i64) -> Option<i64> {
@@ -608,6 +679,7 @@ impl Markers {
             return;
         }
         let time = edl_settings(&self.title(), env, &self.start_text());
+        self.before("importing markers", None);
         let file = self.file.as_mut().expect("ready");
         let (added, there, outside) = import_edl(file, text, &time.settings, env.first, env.last);
         let mut msg = format!("Imported {added} marker{}", if added == 1 { "" } else { "s" });
@@ -617,9 +689,7 @@ impl Markers {
         if outside > 0 {
             msg += &format!(", {outside} outside the frames ({}–{}); check the timecode of the first frame", env.first, env.last);
         }
-        if added > 0 {
-            self.touch();
-        }
+        self.merged(added);
         self.say(msg);
     }
 
@@ -652,7 +722,7 @@ impl Markers {
             ui.label(RichText::new(format!("{n} marker{}", if n == 1 { "" } else { "s" })).weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("+ Add").on_hover_text("Add a marker at the playhead (or over the in/out range when one is set)").clicked() {
-                    self.add(env);
+                    self.add(env, true);
                 }
             });
         });
@@ -675,9 +745,10 @@ impl Markers {
                 let path = self.others[i].0.clone();
                 match MarkerFile::load(&path) {
                     Ok(other) => {
+                        self.before("taking over markers", None);
                         let n = self.file.as_mut().map_or((0, 0), |f| f.merge(other.markers));
                         self.say(format!("Took over {} marker{}", n.0, if n.0 == 1 { "" } else { "s" }));
-                        self.touch();
+                        self.merged(n.0);
                     }
                     Err(e) => self.say_err(format!("Could not read it: {e}")),
                 }
@@ -705,6 +776,9 @@ impl Markers {
                 let r = ui.add(egui::TextEdit::singleline(&mut self.start_tc_edit).desired_width(90.0).hint_text(self.cfg.start_tc.as_str()).font(egui::TextStyle::Monospace));
                 if r.changed() {
                     let ok = self.start_tc_edit.trim().is_empty() || parse_tc(&self.start_tc_edit).is_some();
+                    if ok {
+                        self.before("the timecode of the first frame", Some(0));
+                    }
                     if ok && let Some(f) = &mut self.file {
                         f.start_tc = Some(self.start_tc_edit.trim().to_string()).filter(|t| !t.is_empty());
                         self.dirty = Some(Instant::now());
@@ -742,6 +816,9 @@ impl Markers {
                 };
                 if resp.on_hover_text(tip).clicked() {
                     self.colour = c;
+                    if has_sel {
+                        self.before("a marker's colour", None);
+                    }
                     if let (Some(id), Some(f)) = (self.selected, &mut self.file) {
                         f.edit(id, |m| m.colour = c);
                         self.dirty = Some(Instant::now());
@@ -784,7 +861,8 @@ impl Markers {
             .unwrap_or_default();
         if rows.is_empty() {
             if self.count() == 0 {
-                ui.label(RichText::new("No markers yet. Press Enter or click + Add to mark the playhead (or in/out range).").weak());
+                let key = if self.add_key.is_empty() { String::new() } else { format!(" or press {}", self.add_key) };
+                ui.label(RichText::new(format!("No markers yet. Click + Add{key} to mark the playhead (or in/out range).")).weak());
             } else {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("No markers match the filter.").weak());
@@ -870,6 +948,9 @@ impl Markers {
                 goto = Some(m.frame);
             }
         }
+        if let Some(m) = &edit {
+            self.before("editing a marker", Some(m.id));
+        }
         if let Some(m) = edit
             && let Some(f) = &mut self.file
         {
@@ -880,6 +961,9 @@ impl Markers {
                 e.duration = m.duration.max(1);
             });
             self.dirty = Some(Instant::now());
+        }
+        if delete.is_some() {
+            self.before("deleting a marker", None);
         }
         if let Some(id) = delete
             && let Some(f) = &mut self.file
@@ -915,7 +999,7 @@ mod tests {
         let path = folder.join("reel.lantern-markers.json");
         let mut m = Markers::new(MarkerSettings::default());
         (m.file, m.path, m.load) = (Some(MarkerFile::default()), Some(path.clone()), Load::Ready);
-        m.add(&env(None));
+        assert!(m.add(&env(None), true));
         m.flush();
         assert!(m.save_problem().is_some(), "shown, not only printed");
         // Other media is opened: the markers are still kept.
@@ -926,6 +1010,39 @@ mod tests {
         assert_eq!(m.save_problem(), None);
         assert_eq!(MarkerFile::load(&path).unwrap().markers.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn undo_takes_changes_back_one_by_one() {
+        let mut m = Markers::new(MarkerSettings::default());
+        assert!(!m.add(&env(None), true), "nothing is open");
+        (m.file, m.load) = (Some(MarkerFile::default()), Load::Ready);
+        assert_eq!(m.undo(), "No marker change to undo");
+        m.add(&env(None), true);
+        let id = m.selected.unwrap();
+        // Typing: one step.
+        for text in ["d", "du", "dust"] {
+            m.before("editing a marker", Some(id));
+            m.file.as_mut().unwrap().edit(id, |e| e.comment = text.into());
+        }
+        m.before("deleting a marker", None);
+        m.file.as_mut().unwrap().remove(id);
+        assert_eq!(m.count(), 0);
+        assert_eq!(m.undo(), "Undone: deleting a marker");
+        assert_eq!(m.at(100).unwrap().2, "dust");
+        assert_eq!(m.undo(), "Undone: editing a marker");
+        assert_eq!(m.at(100).unwrap().2, "");
+        assert!(m.edit_at(100) && !m.edit_at(101));
+        // Markers that are all there already: no step.
+        let same = m.file.as_ref().unwrap().markers.clone();
+        assert_eq!(m.add_many(same), (0, 1));
+        assert_eq!(m.undo(), "Undone: adding a marker");
+        assert_eq!((m.count(), m.selected), (0, None));
+        assert!(m.dirty.is_some(), "saved again");
+        // Other media: its markers have a history of their own.
+        m.add(&env(None), true);
+        m.reset(None);
+        assert_eq!(m.undo(), "No marker change to undo");
     }
 
     #[test]

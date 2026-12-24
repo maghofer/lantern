@@ -150,9 +150,14 @@ impl SettingsWindow {
             }
             self.values.insert(f.path, v);
         }
-        let mut warnings = Vec::new();
-        let km = Keymap::with_overrides(&s.key_overrides(), &mut warnings);
+        self.load_keys(s);
+    }
+
+    /// The keys in use, and those of the key map chosen (what "Reset" goes back to).
+    fn load_keys(&mut self, s: &Settings) {
+        let km = Keymap::with_overrides(s.app.keymap, &s.key_overrides(), &mut Vec::new());
         self.key_chords = Action::ALL.iter().map(|a| (*a, km.chords(*a).to_vec())).collect();
+        self.default_keys = Keymap::of(s.app.keymap);
     }
 
     fn touch(&mut self) {
@@ -191,6 +196,11 @@ impl SettingsWindow {
                     self.writing = false;
                     match r {
                         Ok(mut s) => {
+                            // The key map may be another one now (a key changed meanwhile is still
+                            // to be written, and comes back with that).
+                            if self.key_pending.is_empty() {
+                                self.load_keys(&s);
+                            }
                             s.apply_env(|k| std::env::var(k).ok(), &mut Vec::new());
                             applied = Some(s);
                             self.status = Some(("Saved".into(), false));
@@ -222,14 +232,14 @@ impl SettingsWindow {
         if let Some(action) = self.capture {
             let hit = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => Some(Chord::pressed(*key, *physical_key, *modifiers)),
                     _ => None,
                 })
             });
-            if let Some((key, m)) = hit {
+            if let Some(chord) = hit {
                 self.capture = None;
-                if key != egui::Key::Escape {
-                    self.bind(action, Chord { key, ctrl: m.ctrl || m.command, shift: m.shift, alt: m.alt });
+                if chord.key != egui::Key::Escape {
+                    self.bind(action, chord);
                 }
             }
         }

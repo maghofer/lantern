@@ -124,28 +124,33 @@ so only use a folder you trust.
 Drop a file or folder on the window, or press Ctrl+O. Opening another file hands it to the running
 window; start with `--new-window` to get a second one.
 
-**F1 shows all keys.** These are the most useful:
+**Ctrl+K searches all functions** and runs one; F1 shows all keys. These are the most useful:
 
 | Key | Action |
 |---|---|
 | Space | Play or pause |
 | J / K / L | Shuttle backwards, stop, shuttle forwards |
 | ← / → | One frame back or forward (with Shift: 10) |
-| I / O | Set the in or out point (Shift+X clears both) |
+| I / O | Set the in or out point (Ctrl+Shift+X clears both) |
+| M | Add a marker (Shift+M edits it, Ctrl+Z takes the last change back) |
+| ↑ / ↓ | Previous or next marker (with Shift: previous or next problem) |
 | R / G / B / A / Y | Show one channel or luma (C: back to RGB) |
-| `[` / `]` / 0 | Exposure down, up, reset |
+| + / - / 0 | Exposure up, down, reset |
+| N | Negative (invert) |
+| Backspace | Neutral picture: no exposure, channel, LUT or invert |
 | F / 1 / 2 | Fit, 100%, 200% |
 | U | LUT on or off |
-| Shift+I / Shift+O | Metadata, scopes |
-| Enter / N | Add a marker, open the markers panel |
-| Ctrl+P / Ctrl+B | Playlist, compare mode |
-| F12 | Save a still |
+| Ctrl+1 to Ctrl+5 | Scopes, markers, check, info, playlist |
+| Ctrl+Shift+1 | Scopes in a window of their own |
+| H | Hide or show all bars and panels |
+| Ctrl+B | Compare mode |
+| Ctrl+S | Save a still |
 
 With the mouse: drag to draw a marquee, use the wheel to zoom, drag with the middle button to pan,
 and drag with the right button to step through frames.
 
 Settings are under Ctrl+, and in `%APPDATA%\Lantern\settings.toml`, which explains every option. All
-keys can be changed there.
+keys can be changed there. If you are used to the keys of earlier versions, set the key map to "classic".
 
 Lantern contains no telemetry. The only thing it looks up by itself is whether there is a newer version,
 and you can turn that off in the settings. For now, that check only looks in a release folder you set.

@@ -213,6 +213,11 @@ impl Luts {
         None
     }
 
+    /// No LUT, also not the one being loaded (its name stays, for the key to bring it back).
+    pub fn off(&mut self) {
+        self.enabled = false;
+    }
+
     /// Choose the next (`step` 1) or previous (`step` -1) LUT in the folder, wrapping around.
     pub fn cycle(&mut self, step: i64) -> Option<String> {
         let list = match &self.listing {

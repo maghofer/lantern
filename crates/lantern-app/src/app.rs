@@ -303,6 +303,11 @@ pub struct LanternApp {
     lut_menu_open: bool,
     /// The key overview window (F1) and its search filter.
     show_keys: bool,
+    palette: crate::palette::Palette,
+    /// A note over the picture, for when the bars are hidden.
+    toast: Option<(String, Instant)>,
+    /// The frame number (or timecode) field takes the keyboard.
+    type_position: bool,
     /// The window stays above other windows, even when another app has the focus. Not
     /// remembered between runs.
     on_top: bool,
@@ -441,6 +446,9 @@ impl LanternApp {
             diff_key: None,
             lut_menu_open: false,
             show_keys: false,
+            palette: Default::default(),
+            toast: None,
+            type_position: false,
             on_top: false,
             keys_filter: String::new(),
             range_in: None,
@@ -1265,7 +1273,7 @@ impl LanternApp {
     /// taken out of the input, so widgets never act on them as well.
     fn handle_keys(&mut self, ui: &Ui) {
         let ctx = ui.ctx();
-        if ctx.text_edit_focused() || self.settings_win.capturing() {
+        if ctx.text_edit_focused() || self.settings_win.capturing() || self.palette.is_open() {
             return;
         }
         // The Open browser takes the keys while it is up (only Ctrl+O closes it again).
@@ -1330,8 +1338,8 @@ impl LanternApp {
                     return false;
                 }
                 let action = match e {
-                    egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => {
-                        keys.action(*key, *modifiers).map(|a| (!*repeat || a.repeats()).then_some(a))
+                    egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } => {
+                        keys.pressed(*key, *physical_key, *modifiers).map(|a| (!*repeat || a.repeats()).then_some(a))
                     }
                     // egui turns Ctrl+C / Ctrl+X into these instead of key events.
                     egui::Event::Copy => keys.action(egui::Key::C, egui::Modifiers::COMMAND).map(Some),
@@ -1411,13 +1419,28 @@ impl LanternApp {
             Action::SetIn => self.range_in = Some(self.current),
             Action::SetOut => self.range_out = Some(self.current),
             Action::ClearInOut => (self.range_in, self.range_out) = (None, None),
+            Action::GoIn => self.go_to_point(self.range_in, "in"),
+            Action::GoOut => self.go_to_point(self.range_out, "out"),
+            Action::NextProblem => self.go_to_problem(1),
+            Action::PreviousProblem => self.go_to_problem(-1),
+            Action::GoTo => {
+                // The field is in the bottom bar.
+                self.dock.hidden = false;
+                self.type_position = self.session.is_some();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             Action::ChannelRed => toggle(self, Channel::Red),
             Action::ChannelGreen => toggle(self, Channel::Green),
             Action::ChannelBlue => toggle(self, Channel::Blue),
             Action::ChannelAlpha => toggle(self, Channel::Alpha),
             Action::ChannelLuma => toggle(self, Channel::Luma),
             Action::ChannelRgb => self.channel = Channel::Rgb,
-            // In difference mode [ and ] set the difference gain instead.
+            Action::Invert => self.invert = !self.invert,
+            Action::Neutral => {
+                (self.exposure, self.channel, self.invert) = (0.0, Channel::Rgb, false);
+                self.luts.off();
+            }
+            // In difference mode the exposure keys set the difference gain instead.
             Action::ExposureUp if self.b.is_some() && self.ab.differencing() => self.ab.step_gain(true),
             Action::ExposureDown if self.b.is_some() && self.ab.differencing() => self.ab.step_gain(false),
             Action::ExposureUp => self.exposure += 0.5,
@@ -1462,9 +1485,27 @@ impl LanternApp {
             }
             Action::AddMarker => {
                 let env = self.marker_env();
-                self.markers.add(&env);
-                // Its comment is typed in the panel.
-                self.show_panel(Panel::Markers);
+                // Its comment is typed in the panel; with everything hidden it is only set.
+                let hidden = self.dock.hidden;
+                let added = self.markers.add(&env, !hidden);
+                if !(hidden && added) {
+                    self.show_panel(Panel::Markers);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                } else {
+                    self.say(format!("Marker at frame {}", self.current), false);
+                }
+            }
+            Action::EditMarker => {
+                if self.markers.edit_at(self.current) {
+                    self.show_panel(Panel::Markers);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                } else {
+                    self.say("no marker at this frame".into(), true);
+                }
+            }
+            Action::UndoMarkers => {
+                let what = self.markers.undo();
+                self.say(what, false);
             }
             Action::NextMarker => {
                 if let Some(f) = self.markers.next_frame(self.current) {
@@ -1479,6 +1520,23 @@ impl LanternApp {
                 }
             }
             Action::ToggleScopes => self.toggle_panel(Panel::Scopes),
+            Action::ScopesWindow => {
+                self.dock.scopes_undocked = !(self.scope.show && self.dock.scopes_undocked);
+                self.show_panel(Panel::Scopes);
+            }
+            Action::ToggleDisc if self.disc.is_open() => self.toggle_panel(Panel::Disc),
+            Action::ToggleDisc => self.say("no disc is open".into(), true),
+            Action::HideUi => {
+                self.dock.hidden = !self.dock.hidden;
+                self.toast = self.dock.hidden.then(|| {
+                    let key = if self.keys.chords(Action::HideUi).is_empty() { Action::Search } else { Action::HideUi };
+                    (format!("Bars and panels are hidden: {} shows them", self.keys.keys_text(key)), Instant::now())
+                });
+            }
+            Action::Search => {
+                self.palette.toggle();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             Action::ToggleHud => self.show_hud = !self.show_hud,
             Action::ToggleProbe => self.show_probe = !self.show_probe,
             Action::ShowKeys => self.show_keys = !self.show_keys,
@@ -1629,7 +1687,7 @@ impl LanternApp {
                         any = true;
                         if a.group() != group {
                             if !group.is_empty() {
-                                ui.add_space(4.0);
+                                ui.allocate_space(vec2(1.0, 2.0));
                                 ui.end_row();
                             }
                             group = a.group();
@@ -1664,7 +1722,7 @@ impl LanternApp {
                         any = true;
                         if !mouse_head {
                             if !group.is_empty() {
-                                ui.add_space(4.0);
+                                ui.allocate_space(vec2(1.0, 2.0));
                                 ui.end_row();
                             }
                             mouse_head = true;
@@ -1763,6 +1821,53 @@ impl LanternApp {
 
     fn note_position(&mut self, text: String, problem: bool) {
         self.pos_note = Some((text, problem, Instant::now()));
+    }
+
+    /// A short note next to the frame number, or over the picture while the bars are hidden.
+    fn say(&mut self, text: String, problem: bool) {
+        if self.dock.hidden {
+            self.toast = Some((text.clone(), Instant::now()));
+        }
+        self.note_position(text, problem);
+    }
+
+    /// Stop and go to the in or out point.
+    fn go_to_point(&mut self, frame: Option<i64>, what: &str) {
+        match frame {
+            Some(f) => {
+                self.play.playing = false;
+                self.sound.stop();
+                self.seek(f);
+            }
+            None => self.say(format!("no {what} point set"), true),
+        }
+    }
+
+    /// Stop and go to the next (`dir` 1) or previous (-1) place with something wrong: frames
+    /// missing (unless gaps are skipped) or unreadable, and what the check found.
+    fn go_to_problem(&mut self, dir: i64) {
+        let mut frames = self.loader.failed_frames();
+        let mut found = self.check.findings();
+        if self.skipping() {
+            found.retain(|(first, _)| !playback::is_gap(*first, &self.gap_list));
+        } else {
+            frames.extend(self.loader.cached_frames().1);
+            if let Some(s) = &self.session {
+                frames.extend(s.scan_info().gaps.iter().copied());
+            }
+        }
+        let all = crate::check::problems(frames, found);
+        let at = if dir > 0 { all.iter().position(|(f, _)| *f > self.current) } else { all.iter().rposition(|(f, _)| *f < self.current) };
+        match at {
+            Some(i) => {
+                self.play.playing = false;
+                self.sound.stop();
+                self.seek(all[i].0);
+                self.say(format!("Problem {} of {}", i + 1, all.len()), false);
+            }
+            None if all.is_empty() => self.say(format!("no problems known; the check ({}) looks for them", self.keys.keys_text(Action::RunCheck)), false),
+            None => self.say(if dir > 0 { "no problem after this frame".into() } else { "no problem before this frame".into() }, false),
+        }
     }
 
     /// Go to a frame number or timecode typed or pasted (see `goto.rs`). Stops playback, like
@@ -2314,6 +2419,9 @@ impl LanternApp {
         if icon_button(ui, self.on_top, true, |p, r, c| pin_icon(p, r.center(), c, self.on_top)).on_hover_text(pin_hover).clicked() {
             self.toggle_on_top(ui.ctx());
         }
+        if ui.selectable_label(self.palette.is_open(), "Search").on_hover_text(self.keys.hint(Action::Search)).clicked() {
+            self.palette.toggle();
+        }
         ui.toggle_value(&mut self.show_keys, "Keys").on_hover_text(self.keys.hint(Action::ShowKeys));
         if ui.selectable_label(self.settings_win.is_open(), "Settings").on_hover_text(self.keys.hint(Action::OpenSettings)).clicked() {
             self.settings_win.toggle(ui.ctx());
@@ -2357,6 +2465,20 @@ impl LanternApp {
                 self.warnings.clear();
             }
         }
+    }
+
+    /// The bars are hidden: warnings still show, small, in the corner. A click brings the bars back.
+    fn hidden_warnings(&mut self, ctx: &egui::Context) {
+        let n = self.warnings.len() + self.markers.save_problem().is_some() as usize;
+        if n == 0 {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("hidden-warnings")).anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -12.0]).show(ctx, |ui| {
+            let text = RichText::new(format!("! {n} warning{}", if n == 1 { "" } else { "s" })).color(theme::WARN_TEXT).strong();
+            if ui.button(text).on_hover_text("Show the bars and panels again").clicked() {
+                self.dock.hidden = false;
+            }
+        });
     }
 
     /// Is `panel` open (it may be out of the way while playing)?
@@ -2627,6 +2749,10 @@ impl LanternApp {
                 }
                 Err(e) => (format!("Still failed: {e}"), theme::WARN_TEXT, alpha),
             }
+        } else if let Some((text, at)) = self.toast.as_ref().filter(|(_, at)| self.dock.hidden && at.elapsed() < crate::still::NOTE_TIME) {
+            let left = crate::still::NOTE_TIME.saturating_sub(at.elapsed());
+            ui.ctx().request_repaint_after(if left.as_secs_f32() < 0.5 { Duration::ZERO } else { left - Duration::from_millis(500) });
+            (text.clone(), theme::TEXT_STRONG, (left.as_secs_f32() / 0.5).min(1.0))
         } else {
             return;
         };
@@ -3106,13 +3232,17 @@ impl LanternApp {
                 self.tc_anchor = Some((f, tc));
             }
             let mut switch = position_prefix(ui, "FR", !self.timeline_tc);
-            let typed = position_field(ui, "frame-field", &mut self.frame_text, &self.current.to_string(), strong, open, &frame_hint);
+            let typed = {
+                let focus = self.type_position && !(self.timeline_tc && self.current_timecode().is_some());
+                position_field(ui, "frame-field", &mut self.frame_text, &self.current.to_string(), strong, open, focus, &frame_hint)
+            };
             let mut typed_tc = None;
+            let type_position = std::mem::take(&mut self.type_position);
             if let Some(tc) = self.current_timecode() {
                 switch |= position_prefix(ui, "TC", self.timeline_tc);
                 let counted = self.tc_anchor.is_none();
                 let tc_hint = if counted { format!("No timecode in the files: counted from 00:00:00:00 at the first frame.\n{tc_hint}") } else { tc_hint };
-                typed_tc = position_field(ui, "tc-field", &mut self.tc_text, &tc.to_string(), strong, open, &tc_hint);
+                typed_tc = position_field(ui, "tc-field", &mut self.tc_text, &tc.to_string(), strong, open, type_position && self.timeline_tc, &tc_hint);
             }
             self.timeline_tc ^= switch;
             if let Some(text) = typed.or(typed_tc) {
@@ -3481,7 +3611,7 @@ impl LanternApp {
         self.markers.set_cfg(s.markers.clone());
         self.check.set_cfg(s.check.clone());
         self.check_cfg = s.check.clone();
-        self.keys = Keymap::with_overrides(&s.key_overrides(), &mut Vec::new());
+        self.keys = Keymap::with_overrides(s.app.keymap, &s.key_overrides(), &mut Vec::new());
     }
 
     /// What the marker code needs to know about the open media.
@@ -4626,6 +4756,7 @@ impl eframe::App for LanternApp {
         let state = self.sync_frame();
         self.sync_playlist();
         let menv = self.marker_env();
+        self.markers.add_key = self.keys.chords(Action::AddMarker).first().map(|c| c.to_string()).unwrap_or_default();
         self.markers.watch(self.session.as_ref(), &ctx);
         self.markers.tick(&menv, &ctx);
         self.check.tick(self.session.as_ref(), self.play.playing, &ctx);
@@ -4670,8 +4801,15 @@ impl eframe::App for LanternApp {
             self.viewer(ui, &state);
             self.over_picture(ui, area, over);
         });
+        if self.dock.hidden {
+            self.hidden_warnings(&ctx);
+        }
         self.scopes_window(&ctx);
         self.keys_window(&ctx);
+        if let Some(a) = self.palette.show(&ctx, &self.keys) {
+            self.run(a, &ctx);
+            ctx.request_repaint();
+        }
         if let Some(s) = self.settings_win.update(&ctx) {
             self.apply_live(&s);
         }
@@ -4917,7 +5055,9 @@ fn position_prefix(ui: &mut Ui, text: &str, active: bool) -> bool {
 /// A frame number or timecode in the bottom bar that reads like a label and can be typed or
 /// pasted into: clicking selects it all, Enter returns the text typed, Escape or a click
 /// elsewhere puts the current value back. While not focused it follows `value`.
-fn position_field(ui: &mut Ui, salt: &str, buf: &mut String, value: &str, color: Color32, enabled: bool, hover: &str) -> Option<String> {
+/// `take_focus`: the keyboard goes there now (as a click does).
+#[allow(clippy::too_many_arguments)]
+fn position_field(ui: &mut Ui, salt: &str, buf: &mut String, value: &str, color: Color32, enabled: bool, take_focus: bool, hover: &str) -> Option<String> {
     let id = ui.make_persistent_id(salt);
     let focused = ui.memory(|m| m.has_focus(id));
     if !focused && buf != value {
@@ -4938,6 +5078,9 @@ fn position_field(ui: &mut Ui, salt: &str, buf: &mut String, value: &str, color:
     // Framed only while typed in; otherwise it reads like the label it replaces.
     let edit = if focused { edit } else { edit.frame(egui::Frame::NONE) };
     let r = ui.add(edit);
+    if take_focus {
+        r.request_focus();
+    }
     if !focused && enabled && r.hovered() {
         // Subtle frame on hover hints that the frame number or timecode can be clicked to type/paste.
         ui.painter().rect_stroke(r.rect.expand2(vec2(2.0, 1.0)), 3.0, egui::Stroke::new(1.0, theme::BORDER_STRONG), egui::StrokeKind::Outside);

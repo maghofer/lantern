@@ -24,6 +24,7 @@ mod sound;
 mod settings;
 mod settings_edit;
 mod open_browser;
+mod palette;
 mod playlist;
 mod playlist_panel;
 mod settings_window;
@@ -162,7 +163,7 @@ fn main() -> eframe::Result {
     // SSD cache for network files: creating the folder is local and quick; existing entries are
     // listed in the background.
     let mut warnings = warnings;
-    let keys = keymap::Keymap::with_overrides(&settings.key_overrides(), &mut warnings);
+    let keys = keymap::Keymap::with_overrides(settings.app.keymap, &settings.key_overrides(), &mut warnings);
     let disk = settings.ssd_cache.dir().and_then(|dir| match DiskCache::open(&dir, settings.ssd_cache.max_bytes()) {
         Ok(c) => Some(Arc::new(c)),
         Err(e) => {
