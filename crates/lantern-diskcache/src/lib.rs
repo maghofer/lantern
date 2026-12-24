@@ -320,7 +320,7 @@ impl Shared {
     fn store(&self, key: &Key, data: &[u8]) -> io::Result<()> {
         let final_path = self.file_for(key);
         fs::create_dir_all(final_path.parent().expect("has parent"))?;
-        let tmp = self.dir.join("tmp").join(format!("{}.tmp", self.tmp_counter.fetch_add(1, Ordering::Relaxed)));
+        let tmp = self.dir.join("tmp").join(format!("{}{}.tmp", tmp_prefix(), self.tmp_counter.fetch_add(1, Ordering::Relaxed)));
         let written = (|| {
             let mut f = io::BufWriter::with_capacity(4 << 20, fs::File::create(&tmp)?);
             f.write_all(data)?;
@@ -464,10 +464,16 @@ fn writer(shared: Arc<Shared>, rx: Receiver<Job>) {
     }
 }
 
+/// How the names of this run's temporary files begin.
+fn tmp_prefix() -> String {
+    format!("{}-", std::process::id())
+}
+
 /// List existing entries (in the background at start-up) and remove leftover temporary files.
 fn scan(shared: &Shared) {
     if let Ok(tmp) = fs::read_dir(shared.dir.join("tmp")) {
-        for e in tmp.flatten() {
+        // Not the files of this run: the writer may already be storing a frame.
+        for e in tmp.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with(&tmp_prefix())) {
             let _ = fs::remove_file(e.path());
         }
     }
@@ -624,6 +630,20 @@ mod tests {
         assert!(s.bytes > 3);
         assert_eq!(c.get(&k).unwrap().bytes(), b"abc");
         assert_eq!(fs::read_dir(dir.join("cache").join("tmp")).unwrap().count(), 0);
+        drop(c);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn storing_while_the_cache_is_listed() {
+        let dir = temp_dir("startup");
+        let c = DiskCache::open(dir.join("cache"), 1 << 30).unwrap();
+        let tmp = dir.join("cache").join("tmp");
+        fs::write(tmp.join(format!("{}0.tmp", tmp_prefix())), b"being written").unwrap();
+        fs::write(tmp.join("7.tmp"), b"leftover").unwrap();
+        scan(&c.shared);
+        let left: Vec<_> = fs::read_dir(&tmp).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, [format!("{}0.tmp", tmp_prefix()).as_str()]);
         drop(c);
         fs::remove_dir_all(&dir).unwrap();
     }
