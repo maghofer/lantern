@@ -32,6 +32,8 @@ a drive.
   again plays from there.
 - J/K/L shuttle up to 32×, in and out points, looping, and skipping over missing frames.
 - Follows a scan while the scanner is still writing it.
+- Missing and unreadable frames are shown as such, with the reason, and have their own colours in the
+  timeline.
 - Plays embedded sound, or a sound file attached to an image sequence, with an adjustable offset.
 
 ### Viewing and measuring
@@ -40,25 +42,26 @@ a drive.
 - `.cube` and `.3dl` LUTs, 1D and 3D. Lantern never applies a LUT by itself when it starts, so a look
   can't be mistaken for the scan.
 - A pixel probe, and a marquee that measures size, position and aspect ratio in whole image pixels.
-- Histogram, waveform (luma, RGB or parade) and vectorscope, for the whole frame or just the marquee.
+- Histogram, waveform (luma, RGB or parade) and vectorscope, for the whole frame or just the marquee,
+  beside the picture or in a window of their own.
 - Timecode, keycode and file metadata.
 - Stills saved as PNG and copied to the clipboard.
 
-![RGB parade, vectorscope and file metadata beside the picture](docs/images/scopes.jpg)
+![RGB parade and vectorscope beside the picture](docs/images/scopes.jpg)
 
 ### Compare
 
 - Two sources by wipe, blend, difference, side by side or a quick toggle.
-- Lined up by timecode when both have it, with an adjustable offset. Handy for a scan against its
-  restoration, or a master against its viewing copy.
+- Lined up by timecode when both have it. Drag B's handle in the timeline to shift B alone. Handy for a
+  scan against its restoration, or a master against its viewing copy.
 
 ### Quality control
 
-- Markers with colours and notes, exchanged with DaVinci Resolve as EDL or exported as CSV.
+- Markers with colours and notes, with undo, exchanged with DaVinci Resolve as EDL or exported as CSV.
 - A sequence check that finds missing frames, empty files and files of a different size. The full
   check also finds cut-off DPX files, format changes, and timecode and keycode jumps.
 
-![The sequence check reports one missing frame, which is also red in the timeline](docs/images/check.jpg)
+![The sequence check reports a missing and a cut-off frame, with markers beside it](docs/images/check.jpg)
 
 <sub>The film scan in these pictures is computer-generated.</sub>
 
@@ -123,6 +126,8 @@ so only use a folder you trust.
 
 Drop a file or folder on the window, or press Ctrl+O. Opening another file hands it to the running
 window; start with `--new-window` to get a second one.
+
+To compare two sources, open both, select them in the playlist (Ctrl+click) and press Ctrl+B.
 
 **Ctrl+K searches all functions** and runs one; F1 shows all keys. These are the most useful:
 
