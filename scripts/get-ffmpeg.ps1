@@ -1,31 +1,41 @@
-# Fetch the FFmpeg SDK Lantern builds against: the LGPL shared build from FFmpeg-Builds (formerly
-# BtbN), FFmpeg 8.1, the newest release the `rsmpeg` bindings support.
+# Fetch the FFmpeg that Lantern is built with: our own LGPL build (scripts/build-ffmpeg.sh), from a
+# release of this repository that also holds its complete source.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\get-ffmpeg.ps1
 #
-# Puts it in third_party\ffmpeg-n8.1-lgpl-shared (git-ignored): DLLs, headers, import libraries,
-# plus the pre-generated Rust binding for exactly these headers (so no Clang is needed). The
-# download is checked against the checksum the project publishes; an LGPL build is verified.
-# .cargo\config.toml points the build there. Run once per checkout, and again to update.
+# Puts it in third_party\ffmpeg-<version> (git-ignored): DLLs, headers, import libraries, licences,
+# plus the pre-generated Rust binding for these headers (so no Clang is needed). The version and its
+# checksum are fixed here; .cargo\config.toml points the build there. Run once per checkout, and
+# again when the version changes.
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$version = '8.1.4-1'
+$sha256 = 'dc70e0836fc7adf59f7091747a223e315bb328cdf2eaada01ba29fdfd0e3295e'
+$repo = 'maghofer/lantern'
+
 $root = Split-Path -Parent $PSScriptRoot
 $third = Join-Path $root 'third_party'
-$dest = Join-Path $third 'ffmpeg-n8.1-lgpl-shared'
-$name = 'ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip'
-$base = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest'
+$dest = Join-Path $third "ffmpeg-$version"
+$tag = "ffmpeg-$version"
+$name = "ffmpeg-$version-win64.zip"
 $zip = Join-Path $third "dl\$name"
 
+function Test-Download { (Test-Path $zip) -and ((Get-FileHash $zip -Algorithm SHA256).Hash -eq $sha256) }
+
 New-Item -ItemType Directory -Force (Join-Path $third 'dl') | Out-Null
-Write-Host "Downloading $name ..."
-Invoke-WebRequest -Uri "$base/$name" -OutFile $zip -UseBasicParsing
-$sums = (Invoke-WebRequest -Uri "$base/checksums.sha256" -UseBasicParsing).Content
-if ($sums -is [byte[]]) { $sums = [System.Text.Encoding]::UTF8.GetString($sums) }
-$line = ($sums -split "`n") | Where-Object { $_ -match [regex]::Escape($name) } | Select-Object -First 1
-if (-not $line) { throw "no checksum published for $name" }
-$want = ($line -split '\s+')[0].ToLower()
-$have = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-if ($want -ne $have) { throw "checksum mismatch for ${name}: expected $want, got $have" }
+if (-not (Test-Download)) {
+    Write-Host "Downloading $name ..."
+    try {
+        Invoke-WebRequest -Uri "https://github.com/$repo/releases/download/$tag/$name" -OutFile $zip -UseBasicParsing
+    } catch {
+        # A private copy of the repository needs a sign-in: the GitHub CLI has one.
+        if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw }
+        gh release download $tag --repo $repo --pattern $name --dir (Join-Path $third 'dl') --clobber
+        if ($LASTEXITCODE -ne 0) { throw "could not download $name" }
+    }
+    if (-not (Test-Download)) { throw "checksum mismatch for $name" }
+}
 
 $tmp = Join-Path $third 'unpack'
 if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
@@ -33,9 +43,6 @@ Expand-Archive $zip -DestinationPath $tmp
 if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
 Move-Item (Get-ChildItem $tmp | Select-Object -First 1).FullName $dest
 Remove-Item -Recurse -Force $tmp
-
-$cfg = & (Join-Path $dest 'bin\ffmpeg.exe') -hide_banner -version | Out-String
-if ($cfg -match '--enable-gpl' -or $cfg -match '--enable-nonfree') { throw 'this FFmpeg build is GPL or nonfree; Lantern ships LGPL only' }
 
 # The binding of the rusty_ffmpeg version in Cargo.lock (8.0 headers; the 8.1 DLLs are
 # compatible, same major versions). rsmpeg 0.18 does not build with the 8.1 binding.

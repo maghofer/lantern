@@ -2,8 +2,9 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1 [-NoBuild]
 #
-# Needs the FFmpeg SDK (scripts\get-ffmpeg.ps1) and WiX (scripts\get-wix.ps1). Builds the release
-# app (unless -NoBuild), then installer\Lantern.wxs with WiX. The MSI is not signed; set
+# Needs FFmpeg (scripts\get-ffmpeg.ps1) and WiX (scripts\get-wix.ps1). Builds the release app (unless
+# -NoBuild), collects the licence texts (scripts\collect-licenses.ps1), then builds
+# installer\Lantern.wxs with WiX. The MSI is not signed; set
 # LANTERN_SIGN_PFX (and LANTERN_SIGN_PASSWORD) to sign it with signtool once there is a certificate.
 #
 # Silent install of the MSI (all file-type groups are features; Main is required):
@@ -13,6 +14,8 @@
 # -UpdateDir is the release folder the app looks in for newer versions, e.g. '\\server\share\Lantern'
 # (built in as the default of the update.folder setting); scripts\publish-release.ps1 puts releases
 # there. Without it the app never checks unless the setting names a folder.
+#
+# The public installer is built by .github\workflows\ci.yml with this script, without -UpdateDir.
 
 param([switch]$NoBuild, [string]$UpdateDir = '')
 $ErrorActionPreference = 'Stop'
@@ -30,9 +33,12 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
 $bin = Join-Path $root 'target\release'
-foreach ($f in 'lantern.exe', 'FFmpeg-LICENSE.txt') {
-    if (-not (Test-Path (Join-Path $bin $f))) { throw "$f is not in $bin (build the app first)" }
-}
+if (-not (Test-Path (Join-Path $bin 'lantern.exe'))) { throw "lantern.exe is not in $bin (build the app first)" }
+# The DLLs come from the FFmpeg folder itself, so nothing left in target\ can slip in.
+$config = Get-Content (Join-Path $root '.cargo\config.toml') -Raw
+if ($config -notmatch 'FFMPEG_DLL_PATH = \{ value = "([^"]+)/lib"') { throw 'no FFMPEG_DLL_PATH in .cargo\config.toml' }
+$ffmpeg = Join-Path $root ($Matches[1] -replace '/', '\')
+if (-not (Test-Path (Join-Path $ffmpeg 'bin\avcodec-*.dll'))) { throw "no FFmpeg in ${ffmpeg}: run scripts\get-ffmpeg.ps1" }
 
 $wix = Get-ChildItem (Join-Path $root 'third_party\wix\wix') -Recurse -Filter 'wix.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
 $ext = Get-ChildItem (Join-Path $root 'third_party\wix\wixtoolset.ui.wixext') -Recurse -Filter 'WixToolset.UI.wixext.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -40,9 +46,11 @@ if (-not $wix -or -not $ext) { throw 'WiX is not in third_party\wix: run scripts
 
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
+$licenses = Join-Path $dist 'licenses'
+& (Join-Path $PSScriptRoot 'collect-licenses.ps1') -Out $licenses -Ffmpeg $ffmpeg
 $msi = Join-Path $dist "Lantern-$version.msi"
 $args = @($wix.FullName, 'build', (Join-Path $root 'installer\Lantern.wxs'), '-arch', 'x64', '-ext', $ext.FullName,
-    '-d', "Version=$version", '-d', "BinDir=$bin", '-o', $msi)
+    '-d', "Version=$version", '-d', "BinDir=$bin", '-d', "FfmpegDir=$ffmpeg\bin", '-d', "LicenseDir=$licenses", '-o', $msi)
 $icon = Join-Path $root 'assets\lantern.ico'
 if (Test-Path $icon) { $args += @('-d', "IconFile=$icon") }
 & dotnet @args

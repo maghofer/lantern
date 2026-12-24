@@ -1,7 +1,7 @@
 # Movie fixtures
 
-Tiny clips made with the LGPL FFmpeg from `scripts/get-ffmpeg.ps1` (FFmpeg 8.1), so no GPL encoder
-was involved. `F` is `third_party/ffmpeg-n8.1-lgpl-shared/bin/ffmpeg.exe`.
+Tiny clips made with a full LGPL build of FFmpeg 8.1, so no GPL encoder was involved. `F` is its
+`ffmpeg.exe` (not the smaller one from `scripts/get-ffmpeg.ps1`, which lacks some of these encoders).
 
 ```bash
 $F -f lavfi -i "testsrc2=size=64x36:rate=25:duration=0.2" -f lavfi -i "sine=frequency=1000:sample_rate=48000:duration=0.2" \

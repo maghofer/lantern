@@ -1,0 +1,113 @@
+# Every push and pull request: clippy, the tests and the installer (attached to the run).
+# A tag "v<version>" also makes a draft release with the installer; it is public only once someone
+# publishes the draft.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # scripts/get-ffmpeg.ps1 needs it while the repository is private.
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  test:
+    # Branches of this repository are tested by their push already.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') }}
+      - name: Get FFmpeg
+        shell: powershell
+        run: scripts\get-ffmpeg.ps1
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  installer:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag must be the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      # Releases are built from nothing, not from a cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - name: Get FFmpeg
+        shell: powershell
+        run: scripts\get-ffmpeg.ps1
+      - name: Get WiX
+        shell: powershell
+        run: scripts\get-wix.ps1
+      - name: Build the installer
+        shell: powershell
+        run: scripts\build-installer.ps1
+      - name: Install it, start Lantern, uninstall it
+        shell: powershell
+        run: scripts\test-installer.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: dist/*.msi
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: out
+      - name: Make the draft release
+        run: |
+          ffmpeg=$(sed -n "s/^\$version = '\(.*\)'.*/\1/p" scripts/get-ffmpeg.ps1 | tr -d '\r')
+          # The LGPL wants the source of the FFmpeg DLLs offered next to them.
+          gh release download "ffmpeg-$ffmpeg" --pattern "ffmpeg-$ffmpeg-source.tar.gz" --dir out
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          {
+            echo "**Lantern-${TAG#v}.msi** is the installer for 64-bit Windows. It needs no administrator rights."
+            echo
+            echo "It is not signed, so Windows may show \"Windows protected your PC\". Click \"More info\", then \"Run anyway\"."
+            echo "\`SHA256SUMS.txt\` has the checksums of these files."
+            echo
+            echo "Movies are decoded by [FFmpeg](https://ffmpeg.org), licensed under the LGPL 2.1 or later. The source of"
+            echo "its DLLs is in \`ffmpeg-$ffmpeg-source.tar.gz\`. All licence texts are installed with Lantern."
+          } > notes.md
+          gh release create "$TAG" out/* --draft --verify-tag --title "Lantern ${TAG#v}" --notes-file notes.md

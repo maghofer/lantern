@@ -4,8 +4,8 @@
   %LOCALAPPDATA%\Programs\Lantern, registration in HKCU).
 
   Build it with scripts\build-installer.ps1 (WiX 6 from scripts\get-wix.ps1). Variables from the
-  build: Version (the app's), BinDir (the folder with lantern.exe, the FFmpeg DLLs and
-  FFmpeg-LICENSE.txt), IconFile (optional: an .ico for Add/Remove Programs).
+  build: Version (the app's), BinDir (the folder with lantern.exe), FfmpegDir (the FFmpeg DLLs),
+  LicenseDir (the licence texts), IconFile (optional: an .ico for Add/Remove Programs).
 
   The file-type groups are features: ticking one in the installer makes Lantern the default for
   those file types; unticked, Lantern is still listed under "Open with". The lists below equal
@@ -26,6 +26,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Lantern is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPCOMMENTS" Value="Fast image sequence and movie player, and QC tool for film scans" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/maghofer/lantern" />
     <?ifdef IconFile?>
     <Icon Id="LanternIcon.ico" SourceFile="$(IconFile)" />
     <Property Id="ARPPRODUCTICON" Value="LanternIcon.ico" />
@@ -33,16 +34,20 @@
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="Lantern" />
+        <Directory Id="INSTALLFOLDER" Name="Lantern">
+          <Directory Id="LICENSEFOLDER" Name="licenses" />
+        </Directory>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
 
-    <!-- The program: the exe, the FFmpeg DLLs next to it (loaded when the first movie opens) and their licence. -->
+    <!-- The program: the exe, the FFmpeg DLLs next to it (loaded when the first movie opens) and the licences. -->
     <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
       <File Id="LanternExe" Source="$(BinDir)\lantern.exe" />
-      <Files Include="$(BinDir)\*.dll" />
-      <File Source="$(BinDir)\FFmpeg-LICENSE.txt" />
+      <Files Include="$(FfmpegDir)\*.dll" />
+    </ComponentGroup>
+    <ComponentGroup Id="Licenses" Directory="LICENSEFOLDER">
+      <Files Include="$(LicenseDir)\*.*" />
     </ComponentGroup>
 
     <Component Id="StartMenu" Directory="ProgramMenuFolder">
@@ -117,6 +122,7 @@
 
     <Feature Id="Main" Title="Lantern" Description="The program, with Lantern listed under Open with for the file types it opens." Level="1" AllowAbsent="no" Display="expand" ConfigurableDirectory="INSTALLFOLDER">
       <ComponentGroupRef Id="Program" />
+      <ComponentGroupRef Id="Licenses" />
       <ComponentRef Id="StartMenu" />
       <ComponentRef Id="OpenWith" />
       <Feature Id="Context" Title="Explorer menu" Description="Open with Lantern on files and Open sequence in Lantern on folders." Level="1">

@@ -19,8 +19,16 @@ It is built for large scans on slow network storage. Double-click frame 10,234 o
 frame appears first, while the rest of the folder is still being listed. The window never waits for
 a drive.
 
-> **Status:** version 0.3.5, in active development. There is no ready-made download yet, so you have
-> to [build it yourself](#build). Settings and keys may still change.
+> **Status:** in active development. Settings and keys may still change.
+
+## Download
+
+Get the installer (`Lantern-….msi`) from the [releases page](https://github.com/maghofer/lantern/releases).
+You need 64-bit Windows and a graphics card with DirectX 12. Lantern installs for your user account
+only, without administrator rights, and lets you choose which file types open in it.
+
+The installer is not signed yet, so Windows may show "Windows protected your PC". Click "More info",
+then "Run anyway". Each release lists the checksums of its files.
 
 ## Features
 
@@ -96,7 +104,8 @@ powershell -ExecutionPolicy Bypass -File scripts\get-ffmpeg.ps1
 cargo run --release -p lantern-app
 ```
 
-The script puts an LGPL build of FFmpeg in `third_party\`. It is not part of this repository.
+The script puts Lantern's own build of FFmpeg in `third_party\`: LGPL only, and just the parts Lantern
+needs. It is made on GitHub by `scripts/build-ffmpeg.sh`, and its source is on the same release page.
 
 To open something straight away, add a file or folder:
 
@@ -114,7 +123,8 @@ cargo run --release -p lantern-io --example gen_sequence -- testdata/generated/r
 <summary>Build an installer</summary>
 
 `scripts\get-wix.ps1` downloads the WiX toolset once. `scripts\build-installer.ps1` then builds a
-per-user installer in `dist\`, which needs no administrator rights.
+per-user installer in `dist\`, which needs no administrator rights. GitHub builds the released
+installers with the same scripts.
 
 To offer updates inside your own network, pass a shared folder with `-UpdateDir` and publish to it
 with `scripts\publish-release.ps1`. Lantern does not check a signature on installers it finds there,
@@ -207,7 +217,9 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 Lantern by you, as defined in the Apache-2.0 licence, shall be dual licensed as above, without any
 additional terms or conditions.
 
-Movies are decoded by [FFmpeg](https://ffmpeg.org), a separate project under the LGPL. The Rust packages
-Lantern uses keep their own licences. The icon and backdrop picture were made with an AI tool.
+Movies are decoded by [FFmpeg](https://ffmpeg.org), a separate project under the LGPL 2.1 or later. Its
+DLLs are separate files that you may replace, and their source is offered with every release. The Rust
+packages Lantern uses keep their own licences. The installer puts all licence texts in the `licenses`
+folder next to the program. The icon and backdrop picture were made with an AI tool.
 
 Product names belong to their owners and are used only to describe compatibility.

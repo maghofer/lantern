@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn ffmpeg_exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/ffmpeg-n8.1-lgpl-shared/bin/ffmpeg.exe")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/ffmpeg-8.1.4-1/bin/ffmpeg.exe")
 }
 
 /// Frame `n` as the FFmpeg CLI decodes it, raw planes of `pix_fmt`.

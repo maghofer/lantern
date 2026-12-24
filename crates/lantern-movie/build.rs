@@ -21,13 +21,7 @@ fn main() {
     };
     // The LGPL wants its text to travel with the DLLs.
     if let Some(sdk) = lib.parent() {
-        let license = sdk.join("LICENSE.txt");
-        if license.exists() {
-            let named = profile.join("FFmpeg-LICENSE.txt");
-            if std::fs::metadata(&named).is_err() {
-                let _ = std::fs::copy(&license, &named);
-            }
-        }
+        let _ = std::fs::copy(sdk.join("licenses/FFmpeg-LICENSE.txt"), profile.join("FFmpeg-LICENSE.txt"));
     }
     for e in entries.flatten() {
         let p = e.path();

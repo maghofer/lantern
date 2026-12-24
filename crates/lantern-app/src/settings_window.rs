@@ -362,6 +362,13 @@ impl SettingsWindow {
                     .open(filtering.then_some(true))
                     .show(ui, |ui| self.keys_page(ui, ctx, &q));
             }
+            if !filtering || "about version licences licenses ffmpeg website".contains(&q) {
+                any_shown = true;
+                egui::CollapsingHeader::new(RichText::new("About").strong())
+                    .default_open(false)
+                    .open(filtering.then_some(true))
+                    .show(ui, about_page);
+            }
             if filtering && !any_shown {
                 ui.label(RichText::new("No settings or keys match the search.").weak());
             }
@@ -564,6 +571,40 @@ impl SettingsWindow {
         self.key_pending.insert(action.name().to_string(), if is_default { None } else { Some(vec![chord.to_string()]) });
         self.touch();
     }
+}
+
+const WEBSITE: &str = "https://github.com/maghofer/lantern";
+
+/// What Lantern is made with. The LGPL asks for the note on FFmpeg.
+fn about_page(ui: &mut Ui) {
+    ui.label(format!("Lantern {}, MIT or Apache 2.0 licence, at your option.", crate::update::VERSION));
+    ui.label(
+        "Movies and sound are decoded by FFmpeg (ffmpeg.org), used under the GNU Lesser General Public License 2.1 or later. \
+         Its DLLs are separate files and may be replaced; their source is offered with each release of Lantern.",
+    );
+    ui.label("Lantern also uses many Rust packages and the fonts Ubuntu Light and Hack. The installer puts all licence texts in the \"licenses\" folder next to the program.");
+    ui.horizontal(|ui| {
+        if ui.button("Website").on_hover_text(WEBSITE).clicked() {
+            open_in_explorer(WEBSITE.as_ref());
+        }
+        // Only an installed Lantern has the folder. Asked only while this part is open.
+        if let Some(dir) = licenses_dir()
+            && ui.button("Licence texts").on_hover_text(dir.display().to_string()).clicked()
+        {
+            open_in_explorer(dir.as_os_str());
+        }
+    });
+}
+
+/// The licence texts next to the running program, if they are there.
+fn licenses_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| Some(std::env::current_exe().ok()?.with_file_name("licenses")).filter(|d| d.is_dir())).clone()
+}
+
+/// A folder in Explorer, or a web address in the browser.
+fn open_in_explorer(what: &std::ffi::OsStr) {
+    let _ = std::process::Command::new("explorer.exe").arg(what).spawn();
 }
 
 fn open_in_editor() {

@@ -1,0 +1,40 @@
+# Install dist\Lantern-<version>.msi for this user, check what arrives, start Lantern for a moment and
+# uninstall again. For GitHub's machines: on your own PC it would replace the Lantern you use.
+
+$ErrorActionPreference = 'Stop'
+if (-not $env:CI) { throw 'only for CI: this uninstalls Lantern at the end' }
+$root = Split-Path -Parent $PSScriptRoot
+$msi = @(Get-ChildItem (Join-Path $root 'dist\Lantern-*.msi'))
+if ($msi.Count -ne 1) { throw "expected one installer in dist, found $($msi.Count)" }
+$log = Join-Path $env:TEMP 'lantern-msi.log'
+$dir = Join-Path $env:LOCALAPPDATA 'Programs\Lantern'
+
+function Invoke-Msi([string]$mode) {
+    $p = Start-Process msiexec.exe -ArgumentList "$mode `"$($msi[0].FullName)`" /qn /norestart /l*v `"$log`"" -Wait -PassThru
+    if ($p.ExitCode -ne 0) { Get-Content $log -Tail 60; throw "msiexec $mode failed: $($p.ExitCode)" }
+}
+
+Invoke-Msi '/i'
+Get-ChildItem $dir -Recurse -File | ForEach-Object { '{0,12:N0}  {1}' -f $_.Length, $_.FullName.Substring($dir.Length + 1) }
+foreach ($f in 'lantern.exe', 'avcodec-62.dll', 'avformat-62.dll', 'avutil-60.dll', 'swscale-9.dll', 'swresample-6.dll',
+    'licenses\FFmpeg-LICENSE.txt', 'licenses\dav1d-LICENSE.txt', 'licenses\zlib-LICENSE.txt', 'licenses\mingw-w64-LICENSE.txt',
+    'licenses\Rust-packages.txt', 'licenses\Rust-standard-library.html', 'licenses\Lantern-LICENSE-MIT.txt', 'licenses\Lantern-LICENSE-APACHE.txt') {
+    if (-not (Test-Path (Join-Path $dir $f))) { throw "$f was not installed" }
+}
+
+# With a movie, so that the FFmpeg DLLs load as well.
+$movie = Join-Path $root 'crates\lantern-movie\tests\fixtures\h264.mp4'
+$app = Start-Process (Join-Path $dir 'lantern.exe') -ArgumentList "--new-window `"$movie`"" -PassThru
+Start-Sleep -Seconds 20
+$app.Refresh()
+if ($app.HasExited) { throw "Lantern ended by itself with exit code $($app.ExitCode)" }
+$loaded = @($app.Modules | Where-Object { $_.ModuleName -like 'avcodec-*' })
+$from = if ($loaded.Count) { $loaded[0].FileName } else { 'not loaded' }
+Write-Host "Lantern runs; avcodec: $from; window: '$($app.MainWindowTitle)'"
+Stop-Process -Id $app.Id -Force
+$app.WaitForExit()
+if ($from -notlike "$dir\*") { throw 'the installed FFmpeg was not used for the movie' }
+
+Invoke-Msi '/x'
+if (Test-Path (Join-Path $dir 'lantern.exe')) { throw 'lantern.exe is still there after uninstalling' }
+Write-Host 'Installed, started and uninstalled.'

@@ -1,7 +1,9 @@
 # Sound files for checking what Lantern opens on its own (waveform view), in testdata\generated\sound
 # (git-ignored). Each channel gets its own tone, at its own level, so lanes can be told apart.
 #
-#   powershell -ExecutionPolicy Bypass -File scripts\gen-sound.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\gen-sound.ps1 [-Ffmpeg <path>]
+#
+# Needs a full FFmpeg build with LAME, Opus and Vorbis; the small one Lantern ships lacks them.
 #
 #   surround51.wav   6 ch (5.1, channel mask set) 48 kHz 24-bit, 20 s, BWF time reference 10:00:00:00
 #   stereo_clip.wav  2 ch 48 kHz 16-bit, 10 s; the left channel clips (full scale) from 4 to 5 s
@@ -11,11 +13,11 @@
 #   surround51.eac3 / stereo.aiff / stereo.caf / stereo.wv / mono.wma / stereo.mka
 
 param(
-    [string]$Ffmpeg = "$PSScriptRoot\..\third_party\ffmpeg-n8.1-lgpl-shared\bin\ffmpeg.exe",
+    [string]$Ffmpeg = 'ffmpeg',
     [string]$Out = "$PSScriptRoot\..\testdata\generated\sound"
 )
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path $Ffmpeg)) { throw "ffmpeg not found at $Ffmpeg (run scripts\get-ffmpeg.ps1)" }
+if (-not (Get-Command $Ffmpeg -ErrorAction SilentlyContinue)) { throw "ffmpeg not found: put a full build on PATH or pass -Ffmpeg <path>" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 
 function Make([string]$name, [string[]]$a) {
