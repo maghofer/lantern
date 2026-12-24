@@ -1,0 +1,11 @@
+[package]
+name = "lantern-disc"
+description = "DVD-Video and Blu-ray (HDMV) discs: folders and ISO images, titles, menus and their navigation. Pure Rust, no FFmpeg."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lantern-core.workspace = true
+thiserror.workspace = true

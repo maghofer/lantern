@@ -1,0 +1,79 @@
+TITLE: resolve-markers-24fps-start005812
+FCM: NON-DROP FRAME
+
+001  001      V     C        00:59:58:12 00:59:58:13 00:59:58:12 00:59:58:13  
+x |C:ResolveColorSand |M:At first frame |D:1
+
+002  001      V     C        00:59:58:16 00:59:58:17 00:59:58:16 00:59:58:17  
+note for Blue |C:ResolveColorBlue |M:Colour Blue |D:1
+
+003  001      V     C        00:59:59:00 00:59:59:01 00:59:59:00 00:59:59:01  
+note for Cyan |C:ResolveColorCyan |M:Colour Cyan |D:1
+
+004  001      V     C        00:59:59:08 00:59:59:09 00:59:59:08 00:59:59:09  
+note for Green |C:ResolveColorGreen |M:Colour Green |D:1
+
+005  001      V     C        00:59:59:16 00:59:59:17 00:59:59:16 00:59:59:17  
+note for Yellow |C:ResolveColorYellow |M:Colour Yellow |D:1
+
+006  001      V     C        01:00:00:00 01:00:00:01 01:00:00:00 01:00:00:01  
+note for Red |C:ResolveColorRed |M:Colour Red |D:1
+
+007  001      V     C        01:00:00:08 01:00:00:09 01:00:00:08 01:00:00:09  
+note for Pink |C:ResolveColorPink |M:Colour Pink |D:1
+
+008  001      V     C        01:00:00:16 01:00:00:17 01:00:00:16 01:00:00:17  
+note for Purple |C:ResolveColorPurple |M:Colour Purple |D:1
+
+009  001      V     C        01:00:01:00 01:00:01:01 01:00:01:00 01:00:01:01  
+note for Fuchsia |C:ResolveColorFuchsia |M:Colour Fuchsia |D:1
+
+010  001      V     C        01:00:01:08 01:00:01:09 01:00:01:08 01:00:01:09  
+note for Rose |C:ResolveColorRose |M:Colour Rose |D:1
+
+011  001      V     C        01:00:01:16 01:00:01:17 01:00:01:16 01:00:01:17  
+note for Lavender |C:ResolveColorLavender |M:Colour Lavender |D:1
+
+012  001      V     C        01:00:02:00 01:00:02:01 01:00:02:00 01:00:02:01  
+note for Sky |C:ResolveColorSky |M:Colour Sky |D:1
+
+013  001      V     C        01:00:02:08 01:00:02:09 01:00:02:08 01:00:02:09  
+note for Mint |C:ResolveColorMint |M:Colour Mint |D:1
+
+014  001      V     C        01:00:02:16 01:00:02:17 01:00:02:16 01:00:02:17  
+note for Lemon |C:ResolveColorLemon |M:Colour Lemon |D:1
+
+015  001      V     C        01:00:03:00 01:00:03:01 01:00:03:00 01:00:03:01  
+note for Sand |C:ResolveColorSand |M:Colour Sand |D:1
+
+016  001      V     C        01:00:03:08 01:00:03:09 01:00:03:08 01:00:03:09  
+note for Cocoa |C:ResolveColorCocoa |M:Colour Cocoa |D:1
+
+017  001      V     C        01:00:03:16 01:00:03:17 01:00:03:16 01:00:03:17  
+note for Cream |C:ResolveColorCream |M:Colour Cream |D:1
+
+018  001      V     C        01:00:04:08 01:00:04:09 01:00:04:08 01:00:04:09  
+ |C:ResolveColorBlue |M:Empty note |D:1
+
+019  001      V     C        01:00:05:04 01:00:05:05 01:00:05:04 01:00:05:05  
+note, with comma; and semicolon |C:ResolveColorGreen |M:Name, with comma; and semicolon |D:1
+
+020  001      V     C        01:00:06:00 01:00:06:01 01:00:06:00 01:00:06:01  
+note with | pipe and |M:fake |D:99 |C:ResolveColorRed tags |C:ResolveColorYellow |M:Pipe | in name |D:1
+
+021  001      V     C        01:00:06:20 01:00:06:21 01:00:06:20 01:00:06:21  
+tab	here and backslash \ and % & < > |C:ResolveColorRed |M:Quotes "x" 'y' |D:1
+
+022  001      V     C        01:00:07:16 01:00:07:17 01:00:07:16 01:00:07:17  
+Ünïcödé: ✓ → œ 日本語 |C:ResolveColorPink |M:Umlaute äöüÄÖÜß |D:1
+
+023  001      V     C        01:00:08:12 01:00:08:13 01:00:08:12 01:00:08:13  
+line one
+line two |C:ResolveColorFuchsia |M:Two-line note |D:1
+
+024  001      V     C        01:00:09:08 01:00:09:09 01:00:09:08 01:00:09:09  
+range of 25 frames |C:ResolveColorPurple |M:Short range |D:25
+
+025  001      V     C        01:00:10:11 01:00:10:12 01:00:10:11 01:00:10:12  
+x |C:ResolveColorCocoa |M:At last frame |D:1
+

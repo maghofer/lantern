@@ -1,0 +1,9 @@
+[package]
+name = "lantern-lut"
+description = "LUT files (.cube, .3dl): parsing and a CPU reference that the display shader matches."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

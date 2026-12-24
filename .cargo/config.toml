@@ -1,0 +1,5 @@
+# Where the FFmpeg bindings find the SDK (see scripts/get-ffmpeg.ps1): import libraries for linking
+# against the DLLs, and the pre-generated binding for exactly these headers (no Clang needed).
+[env]
+FFMPEG_DLL_PATH = { value = "third_party/ffmpeg-n8.1-lgpl-shared/lib", relative = true }
+FFMPEG_BINDING_PATH = { value = "third_party/ffmpeg-n8.1-lgpl-shared/binding.rs", relative = true }

@@ -1,0 +1,12 @@
+[package]
+name = "lantern-movie"
+description = "Movie files through FFmpeg (LGPL, shared DLLs). The only crate that touches FFmpeg."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lantern-core.workspace = true
+rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8"] }
+thiserror.workspace = true

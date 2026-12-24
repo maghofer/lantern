@@ -1,0 +1,11 @@
+/target
+/testdata/generated
+*.pdb
+*.bundle
+
+# Downloaded SDKs (FFmpeg); not committed.
+/third_party/
+
+# Branding drafts; not committed until the branding is settled.
+/assets/branding/
+/dist/

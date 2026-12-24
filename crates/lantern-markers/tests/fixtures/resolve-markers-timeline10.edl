@@ -1,0 +1,12 @@
+TITLE: Timeline 10
+FCM: NON-DROP FRAME
+
+001  001      V     C        00:00:12:04 00:00:12:05 00:00:12:04 00:00:12:05  
+TEST TEST |C:ResolveColorRed |M:Marker 1 |D:1
+
+002  001      V     C        00:00:25:22 00:00:25:23 00:00:25:22 00:00:25:23  
+TEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTTEST TESTÖÖÖÖÖÖÖÖAAAAAAAAAaSSS00099988ßßßßßßßß |C:ResolveColorGreen |M:hello this is a test |D:1
+
+003  001      V     C        00:26:37:11 00:26:37:12 00:26:37:11 00:26:37:12  
+hello this is range marker!!!!!!!!!!!!!!!!!!!!!!!!!!hello this is range marker!!!!!!!!!!!!!!!!!!!!!!!!!!hello this is range marker!!!!!!!!!!!!!!!!!!!!!!!!!! |C:ResolveColorPurple |M:range test |D:9617
+

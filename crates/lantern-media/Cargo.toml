@@ -1,0 +1,18 @@
+[package]
+name = "lantern-media"
+description = "Media sessions: ties sequence detection, readers and the cache together."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lantern-core.workspace = true
+lantern-audio.workspace = true
+lantern-seq.workspace = true
+lantern-io.workspace = true
+lantern-cache.workspace = true
+lantern-diskcache.workspace = true
+lantern-movie.workspace = true
+lantern-disc.workspace = true
+parking_lot.workspace = true

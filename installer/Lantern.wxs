@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Lantern's installer: a per-user MSI (no administrator rights; program files in
+  %LOCALAPPDATA%\Programs\Lantern, registration in HKCU).
+
+  Build it with scripts\build-installer.ps1 (WiX 6 from scripts\get-wix.ps1). Variables from the
+  build: Version (the app's), BinDir (the folder with lantern.exe, the FFmpeg DLLs and
+  FFmpeg-LICENSE.txt), IconFile (optional: an .ico for Add/Remove Programs).
+
+  The file-type groups are features: ticking one in the installer makes Lantern the default for
+  those file types; unticked, Lantern is still listed under "Open with". The lists below equal
+  crates\lantern-app\src\filetypes.rs (a test keeps them the same), which does the same from the
+  settings window.
+
+  Silent install, as a Seq/Img/Mov choice:
+    msiexec /i Lantern.msi /qn ADDLOCAL=Main,Context,AssocSeq
+  (ADDLOCAL lists the features to install; Main is always needed.)
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <?define SeqExts = "dpx;exr;cri" ?>
+  <?define ImgExts = "tif;tiff;png;jpg;jpeg" ?>
+  <?define MovExts = "mov;mxf;mp4;mkv" ?>
+  <?define AllExts = "dpx;exr;cri;tif;tiff;png;jpg;jpeg;mov;mxf;mp4;mkv" ?>
+
+  <Package Name="Lantern" Manufacturer="Lantern" Version="$(Version)" UpgradeCode="D8A0EFBC-5CB9-4953-97A7-F440CF1D51ED" Scope="perUser" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Lantern is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPCOMMENTS" Value="Fast image sequence and movie player, and QC tool for film scans" />
+    <?ifdef IconFile?>
+    <Icon Id="LanternIcon.ico" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="LanternIcon.ico" />
+    <?endif?>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Lantern" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <!-- The program: the exe, the FFmpeg DLLs next to it (loaded when the first movie opens) and their licence. -->
+    <ComponentGroup Id="Program" Directory="INSTALLFOLDER">
+      <File Id="LanternExe" Source="$(BinDir)\lantern.exe" />
+      <Files Include="$(BinDir)\*.dll" />
+      <File Source="$(BinDir)\FFmpeg-LICENSE.txt" />
+    </ComponentGroup>
+
+    <Component Id="StartMenu" Directory="ProgramMenuFolder">
+      <Shortcut Id="LanternShortcut" Name="Lantern" Description="Image sequence and movie player" Target="[INSTALLFOLDER]lantern.exe" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\Lantern" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Always: the ProgIDs, and Lantern in "Open with" for every file type it opens. -->
+    <Component Id="OpenWith" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKCU" Key="Software\Classes\Lantern.Image" ForceDeleteOnUninstall="yes">
+        <RegistryValue Type="string" Value="Lantern image" />
+        <RegistryValue Key="DefaultIcon" Type="string" Value="[INSTALLFOLDER]lantern.exe,0" />
+        <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]lantern.exe&quot; &quot;%1&quot;" />
+      </RegistryKey>
+      <RegistryKey Root="HKCU" Key="Software\Classes\Lantern.Movie" ForceDeleteOnUninstall="yes">
+        <RegistryValue Type="string" Value="Lantern movie" />
+        <RegistryValue Key="DefaultIcon" Type="string" Value="[INSTALLFOLDER]lantern.exe,0" />
+        <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]lantern.exe&quot; &quot;%1&quot;" />
+      </RegistryKey>
+      <RegistryKey Root="HKCU" Key="Software\Classes\Applications\lantern.exe" ForceDeleteOnUninstall="yes">
+        <RegistryValue Name="FriendlyAppName" Type="string" Value="Lantern" />
+        <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]lantern.exe&quot; &quot;%1&quot;" />
+        <?foreach ext in $(AllExts)?>
+        <RegistryValue Key="SupportedTypes" Name=".$(ext)" Type="string" Value="" />
+        <?endforeach?>
+      </RegistryKey>
+      <?foreach ext in $(SeqExts);$(ImgExts)?>
+      <RegistryValue Root="HKCU" Key="Software\Classes\.$(ext)\OpenWithProgids" Name="Lantern.Image" Type="string" Value="" />
+      <?endforeach?>
+      <?foreach ext in $(MovExts)?>
+      <RegistryValue Root="HKCU" Key="Software\Classes\.$(ext)\OpenWithProgids" Name="Lantern.Movie" Type="string" Value="" />
+      <?endforeach?>
+      <RegistryValue Root="HKCU" Key="Software\Lantern" Name="OpenWith" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- Explorer's menu: "Open sequence in Lantern" on folders, "Open with Lantern" on the file types. -->
+    <Component Id="ContextMenu" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shell\LanternOpen" ForceDeleteOnUninstall="yes">
+        <RegistryValue Type="string" Value="Open sequence in Lantern" />
+        <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]lantern.exe,0" />
+        <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLFOLDER]lantern.exe&quot; &quot;%V&quot;" />
+      </RegistryKey>
+      <?foreach ext in $(AllExts)?>
+      <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.$(ext)\shell\LanternOpen" ForceDeleteOnUninstall="yes">
+        <RegistryValue Type="string" Value="Open with Lantern" />
+        <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]lantern.exe,0" />
+        <RegistryValue Key="command" Type="string" Value="&quot;[INSTALLFOLDER]lantern.exe&quot; &quot;%1&quot;" />
+      </RegistryKey>
+      <?endforeach?>
+      <RegistryValue Root="HKCU" Key="Software\Lantern" Name="ContextMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- The file-type groups: a ticked one makes Lantern the default for those file types. -->
+    <Component Id="AssocSeq" Directory="INSTALLFOLDER">
+      <?foreach ext in $(SeqExts)?>
+      <RegistryValue Root="HKCU" Key="Software\Classes\.$(ext)" Type="string" Value="Lantern.Image" />
+      <?endforeach?>
+      <RegistryValue Root="HKCU" Key="Software\Lantern" Name="AssocSeq" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="AssocImg" Directory="INSTALLFOLDER">
+      <?foreach ext in $(ImgExts)?>
+      <RegistryValue Root="HKCU" Key="Software\Classes\.$(ext)" Type="string" Value="Lantern.Image" />
+      <?endforeach?>
+      <RegistryValue Root="HKCU" Key="Software\Lantern" Name="AssocImg" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="AssocMov" Directory="INSTALLFOLDER">
+      <?foreach ext in $(MovExts)?>
+      <RegistryValue Root="HKCU" Key="Software\Classes\.$(ext)" Type="string" Value="Lantern.Movie" />
+      <?endforeach?>
+      <RegistryValue Root="HKCU" Key="Software\Lantern" Name="AssocMov" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="Main" Title="Lantern" Description="The program, with Lantern listed under Open with for the file types it opens." Level="1" AllowAbsent="no" Display="expand" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="Program" />
+      <ComponentRef Id="StartMenu" />
+      <ComponentRef Id="OpenWith" />
+      <Feature Id="Context" Title="Explorer menu" Description="Open with Lantern on files and Open sequence in Lantern on folders." Level="1">
+        <ComponentRef Id="ContextMenu" />
+      </Feature>
+      <Feature Id="AssocSeq" Title="DPX, EXR and Cintel raw open in Lantern" Description="Double-clicking a .dpx, .exr or .cri file opens it in Lantern." Level="1">
+        <ComponentRef Id="AssocSeq" />
+      </Feature>
+      <Feature Id="AssocImg" Title="TIFF, PNG and JPEG open in Lantern" Description="Double-clicking a .tif, .tiff, .png, .jpg or .jpeg file opens it in Lantern (off: your current program keeps them)." Level="1000">
+        <ComponentRef Id="AssocImg" />
+      </Feature>
+      <Feature Id="AssocMov" Title="Movies open in Lantern" Description="Double-clicking a .mov, .mxf, .mp4 or .mkv file opens it in Lantern (off: your current program keeps them)." Level="1000">
+        <ComponentRef Id="AssocMov" />
+      </Feature>
+    </Feature>
+
+    <!-- The wizard: welcome, what to install, ready. No licence page. -->
+    <UI>
+      <ui:WixUI Id="WixUI_FeatureTree" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CustomizeDlg" Order="10" Condition="NOT Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="10" Condition="NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

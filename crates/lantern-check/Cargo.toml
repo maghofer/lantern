@@ -1,0 +1,12 @@
+[package]
+name = "lantern-check"
+description = "Sequence integrity check: missing, empty or cut-off files, size and format changes, timecode and keycode jumps."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lantern-core.workspace = true
+lantern-io.workspace = true
+lantern-seq.workspace = true

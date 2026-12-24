@@ -1,0 +1,11 @@
+[package]
+name = "lantern-diskcache"
+description = "Local SSD cache of file bytes from slow (network) storage, keyed by path, size and mtime."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lantern-io.workspace = true
+parking_lot.workspace = true

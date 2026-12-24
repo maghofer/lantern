@@ -1,0 +1,18 @@
+[package]
+name = "lantern-render"
+description = "wgpu viewer: GPU unpack of raw frames and display pipeline (egui-wgpu callback)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lantern-core.workspace = true
+lantern-lut.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+lantern-io.workspace = true
+pollster.workspace = true

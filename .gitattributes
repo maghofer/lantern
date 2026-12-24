@@ -1,0 +1,6 @@
+*.dpx binary
+*.gbrp12le binary
+*.gbrap12le binary
+*.gray12le binary
+*.gbrp10le binary
+crates/lantern-markers/tests/fixtures/*.edl -text

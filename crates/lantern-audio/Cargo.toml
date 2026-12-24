@@ -1,0 +1,23 @@
+[package]
+name = "lantern-audio"
+description = "Audio output (WASAPI shared mode) and the playback clock. Knows nothing about files or FFmpeg."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+parking_lot.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }

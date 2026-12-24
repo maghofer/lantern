@@ -1,0 +1,54 @@
+[package]
+name = "lantern-app"
+description = "Lantern player application."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "lantern"
+path = "src/main.rs"
+
+[dependencies]
+lantern-core.workspace = true
+lantern-io.workspace = true
+lantern-seq.workspace = true
+lantern-media.workspace = true
+lantern-audio.workspace = true
+lantern-render.workspace = true
+lantern-lut.workspace = true
+lantern-markers.workspace = true
+lantern-check.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+rfd.workspace = true
+serde.workspace = true
+toml.workspace = true
+raw-window-handle = "0.6"
+log = "0.4"
+png = "0.18.1"
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WNet",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1.34"

@@ -1,0 +1,11 @@
+[package]
+name = "lantern-cache"
+description = "Frame cache, pre-read scheduler, loader threads and throughput meter."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lantern-core.workspace = true
+parking_lot.workspace = true

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Lantern candidate A: Film gate and light beam on charcoal tile</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#252422"/>
+      <stop offset="1" stop-color="#151514"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F7D27A"/>
+      <stop offset="0.6" stop-color="#DDA032"/>
+      <stop offset="1" stop-color="#C2831F"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0.5" x2="1" y2="0.5">
+      <stop offset="0" stop-color="#F7D27A" stop-opacity="0.95"/>
+      <stop offset="0.55" stop-color="#DDA032" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#C2831F" stop-opacity="0.16"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="6" y="6" width="244" height="244" rx="52"/>
+    </clipPath>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="52" fill="url(#bg)"/>
+  <g clip-path="url(#tile)">
+    <!-- Projected light beam from the film gate -->
+    <polygon points="104,84 252,32 252,224 104,172" fill="url(#beam)"/>
+    <!-- Perforated film strip rail -->
+    <rect x="38" y="38" width="54" height="180" rx="8" fill="url(#gold)"/>
+    <rect x="51" y="54" width="28" height="32" rx="6" fill="#181715"/>
+    <rect x="51" y="112" width="28" height="32" rx="6" fill="#181715"/>
+    <rect x="51" y="170" width="28" height="32" rx="6" fill="#181715"/>
+    <!-- Luminous gate slit -->
+    <rect x="102" y="84" width="14" height="88" rx="4" fill="#FBE6AD"/>
+  </g>
+  <rect x="9" y="9" width="238" height="238" rx="49" fill="none" stroke="#DDA032" stroke-opacity="0.45" stroke-width="5"/>
+</svg>

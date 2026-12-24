@@ -1,0 +1,30 @@
+[package]
+name = "lantern-io"
+description = "Image readers. Each format is a module producing lantern_core::RawImage."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+exr = "1.74.3"
+image-webp = "0.2.4"
+lantern-core.workspace = true
+png = "0.18.1"
+thiserror.workspace = true
+tiff = "0.11.3"
+zune-core = "0.5"
+zune-jpeg = "0.5.15"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+jpeg-encoder = "0.7.1"
+smallvec = "1"
