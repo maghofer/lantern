@@ -197,8 +197,12 @@ fn timecode_jumps(ok: &[(i64, u64, &Probe)]) -> Vec<Finding> {
     if with_tc.len() < 2 {
         return Vec::new();
     }
-    // The rate: the header's, else the highest frame number seen plus one.
-    let fps = ok.iter().find_map(|(_, _, p)| p.frame_rate).map(f64::from).filter(|f| *f > 0.0).unwrap_or_else(|| (with_tc.iter().map(|t| t.1.frames).max().unwrap_or(23) as f64 + 1.0).max(24.0));
+    // The rate: the header's, else 24; but never below what the timecode itself counts to. A film
+    // shot at 16 or 18 fps has that in its header and often 24 or 25 fps timecode, and judged by the
+    // header alone it would jump every second.
+    let counted = with_tc.iter().map(|t| t.1.frames).max().unwrap_or(0) as f64 + 1.0;
+    let header = ok.iter().find_map(|(_, _, p)| p.frame_rate).map(f64::from).filter(|f| *f > 0.0);
+    let fps = header.filter(|f| f.round() >= counted).unwrap_or(counted.max(24.0));
     let day = Timecode { hours: 23, minutes: 59, seconds: 59, frames: (fps.round() as u8).saturating_sub(1), drop_frame: false }.to_frames(fps) + 1;
     let mut out = Vec::new();
     for w in with_tc.windows(2) {
@@ -218,29 +222,69 @@ fn timecode_jumps(ok: &[(i64, u64, &Probe)]) -> Vec<Finding> {
     out
 }
 
+/// A frame, its keycode's prefix (manufacturer, type, prefix), count and perforation.
+type KeyAt<'a> = (i64, &'a [String; 3], u32, u32);
+
+/// Perforations (or frames) per keycode count in use: 16 mm has 20 (a count every half foot), 35 mm
+/// 64 (every foot) or 16 when frames are counted instead, 65 mm 120.
+const KNOWN_PER_COUNT: [i64; 4] = [16, 20, 64, 120];
+
+fn most_common(values: impl Iterator<Item = i64>) -> Option<i64> {
+    let mut n: BTreeMap<i64, usize> = BTreeMap::new();
+    for v in values {
+        *n.entry(v).or_default() += 1;
+    }
+    n.into_iter().max_by_key(|(v, n)| (*n, *v)).map(|(v, _)| v)
+}
+
+/// Perforations per count from what each place where the count moves on by one asks for. One such
+/// place may be a splice, so a number that is not a usual one has to come up more than once. Without
+/// any, the smallest usual number above the `highest` perforation seen.
+fn per_count(rollovers: impl Iterator<Item = i64>, highest: i64) -> i64 {
+    let seen: Vec<i64> = rollovers.collect();
+    let trusted = |n: &i64| KNOWN_PER_COUNT.contains(n) || seen.iter().filter(|s| *s == n).count() > 1;
+    most_common(seen.iter().copied().filter(trusted)).or_else(|| KNOWN_PER_COUNT.into_iter().find(|n| *n > highest)).unwrap_or(highest + 1)
+}
+
 fn keycode_jumps(ok: &[(i64, u64, &Probe)]) -> Vec<Finding> {
-    let keys: Vec<(i64, &[String; 3], u32, u32)> = ok.iter().filter_map(|(f, _, p)| p.keycode.as_ref().map(|(k, c, pf)| (*f, k, *c, *pf))).collect();
+    let keys: Vec<KeyAt> = ok.iter().filter_map(|(f, _, p)| p.keycode.as_ref().map(|(k, c, pf)| (*f, k, *c, *pf))).collect();
     if keys.len() < 3 {
         return Vec::new();
     }
-    // Perforations per foot: the highest perforation seen plus one; the position counts perfs.
-    let per_foot = keys.iter().map(|k| k.3).max().unwrap_or(0) + 1;
-    let pos = |k: &(i64, &[String; 3], u32, u32)| i64::from(k.2) * i64::from(per_foot) + i64::from(k.3);
-    // How far the keycode moves from one frame to the next: the most common step between neighbours.
-    let mut steps: BTreeMap<i64, usize> = BTreeMap::new();
-    for w in keys.windows(2) {
-        if w[1].0 - w[0].0 == 1 && w[0].1 == w[1].1 {
-            *steps.entry(pos(&w[1]) - pos(&w[0])).or_default() += 1;
+    // How far the perforation moves from one frame to the next inside one count: the most common
+    // step. (Neighbours only; a count that goes up is looked at next.)
+    let neighbours = || keys.windows(2).filter(|w| w[1].0 - w[0].0 == 1 && w[0].1 == w[1].1).map(|w| (&w[0], &w[1]));
+    let perf_step = |a: &KeyAt, b: &KeyAt| i64::from(b.3) - i64::from(a.3);
+    let Some(step) = most_common(neighbours().filter(|(a, b)| a.2 == b.2).map(|(a, b)| perf_step(a, b))) else { return Vec::new() };
+    let highest = keys.iter().map(|k| k.3).max().unwrap_or(0);
+    // Perforations per count. The highest one seen is no measure: 35 mm 4-perf goes 0, 4 ... 60 and
+    // then starts again, so it has 64, not 61. What it takes for the step to stay the same where the
+    // count goes up (or down, scanned backwards) by one is.
+    let rollovers = neighbours().filter_map(|(a, b)| match i64::from(b.2) - i64::from(a.2) {
+        d @ (1 | -1) => Some((step - perf_step(a, b)) * d),
+        _ => None,
+    });
+    let per_count = per_count(rollovers.filter(|n| *n > i64::from(highest)), i64::from(highest));
+    let pos = |k: &KeyAt| i64::from(k.2) * per_count + i64::from(k.3);
+    // Some scanners write the count only, with the perforation always 0: then only the count itself
+    // can be judged, and between neighbours it stays or moves by one.
+    let count_only = step == 0 && highest == 0;
+    let jumped = |a: &KeyAt, b: &KeyAt| {
+        if count_only {
+            (i64::from(b.2) - i64::from(a.2)).abs() > (b.0 - a.0)
+        } else {
+            pos(b) - pos(a) != step * (b.0 - a.0)
         }
-    }
-    let Some((&step, _)) = steps.iter().max_by_key(|(s, n)| (**n, **s)) else { return Vec::new() };
-    let name = |k: &(i64, &[String; 3], u32, u32)| format!("{} {} {} {}+{:02}", k.1[0], k.1[1], k.1[2], k.2, k.3);
+    };
+    let name = |k: &KeyAt| format!("{} {} {} {}+{:02}", k.1[0], k.1[1], k.1[2], k.2, k.3);
     let mut out = Vec::new();
     for w in keys.windows(2) {
         let (a, b) = (&w[0], &w[1]);
         let text = if a.1 != b.1 {
             Some(format!("keycode changes from {} to {}", name(a), name(b)))
-        } else if pos(b) - pos(a) != step * (b.0 - a.0) {
+        } else if jumped(a, b) && count_only {
+            Some(format!("keycode jumps from {} to {}", name(a), name(b)))
+        } else if jumped(a, b) {
             Some(format!("keycode jumps from {} to {} ({} perforations for {} frames, usually {step} each)", name(a), name(b), pos(b) - pos(a), b.0 - a.0))
         } else {
             None
@@ -396,6 +440,73 @@ mod tests {
         assert!(analyse_headers(&v).is_empty(), "25 fps, inferred");
         let _ = v.remove(10);
         assert!(analyse_headers(&v).is_empty(), "a missing frame in a run");
+    }
+
+    #[test]
+    fn timecode_faster_than_the_header_rate_is_no_jump() {
+        // 18 fps film with 25 fps timecode, over three seconds.
+        let at = |i: i64| (i + 1, 3048u64, Ok(Probe { timecode: Some(Timecode::new(1, 0, (i / 25) as u8, (i % 25) as u8)), frame_rate: Some(18.0), ..probe(640) }));
+        let mut v: Vec<(i64, u64, HeaderResult)> = (0..75).map(at).collect();
+        assert_eq!(analyse_headers(&v), vec![]);
+        // A real jump is still one.
+        v[40].2.as_mut().unwrap().timecode = Some(Timecode::new(1, 0, 9, 0));
+        assert!(!analyse_headers(&v).is_empty());
+    }
+
+    /// `n` frames of film: `per_count` perforations to a count, `step` to a frame, from perforation
+    /// `from` of count 100.
+    fn film(n: i64, per_count: i64, step: i64, from: i64) -> Vec<(i64, u64, HeaderResult)> {
+        (0..n)
+            .map(|i| {
+                let p = 100 * per_count + from + i * step;
+                let k = ["02".to_string(), "47".to_string(), "123456".to_string()];
+                (i + 1, 3048u64, Ok(Probe { keycode: Some((k, (p / per_count) as u32, (p % per_count) as u32)), ..probe(640) }))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn film_gauges_have_no_false_keycode_jumps() {
+        // Perforations per count, per frame: 35 mm 4-, 3-, 2- and 8-perf, 16 mm, frames for
+        // perforations, 65 mm 5-perf; each starting at 0 and in between, forwards and backwards.
+        for (per_count, step) in [(64, 4), (64, 3), (64, 2), (64, 8), (20, 1), (16, 1), (120, 5)] {
+            for from in 0..step.min(4) {
+                for step in [step, -step] {
+                    let v = film(320, per_count, step, from);
+                    assert_eq!(analyse_headers(&v), vec![], "{step} of {per_count} from {from}");
+                    // With frames missing.
+                    let some: Vec<_> = v.into_iter().filter(|e| e.0 % 37 != 0 && !(100..=140).contains(&e.0)).collect();
+                    assert_eq!(analyse_headers(&some), vec![], "{step} of {per_count} from {from}, with gaps");
+                }
+            }
+        }
+        // The count alone, the perforation always 0.
+        let count_only: Vec<_> = film(320, 64, 4, 0).into_iter().map(|mut e| { e.2.as_mut().unwrap().keycode.as_mut().unwrap().2 = 0; e }).collect();
+        assert_eq!(analyse_headers(&count_only), vec![]);
+    }
+
+    #[test]
+    fn splices_in_35_mm_are_found() {
+        // Four frames cut out at frame 101 (16 perforations), and at frame 201 a cut right on to
+        // the next foot.
+        let mut v = film(320, 64, 4, 0);
+        for (from, perfs) in [(100, 16), (200, 40)] {
+            for e in v.iter_mut().skip(from) {
+                let k = e.2.as_mut().unwrap().keycode.as_mut().unwrap();
+                let p = k.1 * 64 + k.2 + perfs;
+                (k.1, k.2) = (p / 64, p % 64);
+            }
+        }
+        let got = analyse_headers(&v);
+        assert_eq!(kinds(&got), vec![(Kind::KeycodeJump, 101, 101), (Kind::KeycodeJump, 201, 201)], "{got:?}");
+        assert!(got[0].text.contains("20 perforations for 1 frames, usually 4 each"), "{}", got[0].text);
+        // A clip too short to pass more than one foot mark, with a splice at the only one.
+        let mut v = film(12, 64, 4, 0);
+        for e in v.iter_mut().skip(6) {
+            let k = e.2.as_mut().unwrap().keycode.as_mut().unwrap();
+            (k.1, k.2) = (k.1 + 1, k.2 - 20);
+        }
+        assert_eq!(kinds(&analyse_headers(&v)), vec![(Kind::KeycodeJump, 7, 7)]);
     }
 
     #[test]
