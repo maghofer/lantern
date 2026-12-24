@@ -6,6 +6,7 @@ mod app;
 mod art;
 mod check;
 mod disc;
+mod dock;
 mod compare;
 mod filetypes;
 mod goto;

@@ -18,6 +18,7 @@ use lantern_media::{DiskCache, FrameState, Loader, LoaderConfig, Session};
 use lantern_render::compare::Frame;
 use lantern_render::{Channel, CompareMode, CompareUniform, Deinterlace, Display, ViewTransform, ViewerCallback};
 
+use crate::dock::Panel;
 use crate::keymap::{Action, Keymap};
 use crate::luts::{Listing, Luts};
 use crate::meta;
@@ -226,6 +227,16 @@ pub struct LanternApp {
     /// The integrity check, and whether its panel is showing.
     check: crate::check::Check,
     show_check: bool,
+    /// Which panels show where.
+    dock: crate::dock::Dock,
+    /// How much of the viewer's right edge the panel over the picture covered last pass.
+    covered: f32,
+    /// The scopes' window as it was opened (its place is then the user's), and the measurement it
+    /// last showed.
+    scopes_start: Option<[f32; 4]>,
+    scopes_drawn: Option<u64>,
+    /// The window icon, for that window too (decoded on first use).
+    icon: Option<Option<Arc<egui::IconData>>>,
     check_cfg: crate::settings::CheckSettings,
     show_hud: bool,
     /// Pixel probe values under the cursor, in the bottom bar.
@@ -392,6 +403,11 @@ impl LanternApp {
             markers: crate::markers::Markers::new(markers),
             check: crate::check::Check::new(check.clone()),
             show_check: false,
+            dock: Default::default(),
+            covered: 0.0,
+            scopes_start: None,
+            scopes_drawn: None,
+            icon: None,
             check_cfg: check.clone(),
             show_hud: false,
             show_probe: true,
@@ -476,6 +492,9 @@ impl LanternApp {
         self.markers.show = l.markers;
         self.show_check = l.check;
         self.playlist.show = l.playlist;
+        self.dock.pinned = l.panel_pinned;
+        self.dock.scopes_undocked = l.scopes_undocked;
+        self.dock.scopes_window = Some(l.scopes_window).filter(|w| *w != [0.0; 4]);
         self.playlist.view = if l.playlist_flat { crate::playlist::View::Flat } else { crate::playlist::View::Grouped };
         crate::layout::apply_scopes(&mut self.scope, l);
         crate::layout::apply_compare(&mut self.ab, l);
@@ -483,7 +502,7 @@ impl LanternApp {
 
     /// The layout now (what `state.toml` remembers).
     fn layout(&self) -> crate::state::Layout {
-        let mut l = crate::state::Layout { info: self.show_info, skip_gaps: self.skip_gaps, timeline_tc: self.timeline_tc, all_frames: self.all_frames, markers: self.markers.show, check: self.show_check, hud: self.show_hud, probe: self.show_probe, playlist: self.playlist.show, playlist_flat: self.playlist.view == crate::playlist::View::Flat, ..Default::default() };
+        let mut l = crate::state::Layout { info: self.show_info, skip_gaps: self.skip_gaps, timeline_tc: self.timeline_tc, all_frames: self.all_frames, markers: self.markers.show, check: self.show_check, hud: self.show_hud, probe: self.show_probe, playlist: self.playlist.show, playlist_flat: self.playlist.view == crate::playlist::View::Flat, panel_pinned: self.dock.pinned, scopes_undocked: self.dock.scopes_undocked, scopes_window: self.dock.scopes_window.unwrap_or_default(), ..Default::default() };
         crate::layout::capture_scopes(&self.scope, &mut l);
         crate::layout::capture_compare(&self.ab, &mut l);
         l
@@ -1264,7 +1283,7 @@ impl LanternApp {
         // A disc menu on screen takes the arrow keys and Enter.
         self.disc.keys(ctx);
         // The playlist, last clicked in: Delete, Enter and Ctrl+A act on its selection.
-        if self.playlist.show && self.playlist.focused {
+        if self.playlist_rect.is_some() && self.playlist.focused {
             let (del, enter, all) = ctx.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Delete),
@@ -1284,6 +1303,18 @@ impl LanternApp {
                 self.open_item(one.clone(), ctx);
             }
         }
+        let (actions, pasted) = self.take_actions(ctx);
+        for a in actions {
+            self.run(a, ui.ctx());
+        }
+        if let Some(t) = pasted {
+            self.go_to(t);
+        }
+    }
+
+    /// The actions of the keys pressed in the current window, taken out of its input, and a frame
+    /// number or timecode pasted there.
+    fn take_actions(&self, ctx: &egui::Context) -> (Vec<Action>, Option<crate::goto::Target>) {
         let keys = &self.keys;
         let paste = self.paste_to_jump && self.session.is_some();
         let mut pasted = None;
@@ -1318,12 +1349,7 @@ impl LanternApp {
             });
             out
         });
-        for a in actions {
-            self.run(a, ui.ctx());
-        }
-        if let Some(t) = pasted {
-            self.go_to(t);
-        }
+        (actions, pasted)
     }
 
     /// Stop and go `n` frames on (negative: back).
@@ -1421,10 +1447,10 @@ impl LanternApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
             }
             Action::AlwaysOnTop => self.toggle_on_top(ctx),
-            Action::ToggleInfo => self.show_info = !self.show_info,
-            Action::ToggleMarkers => self.markers.show = !self.markers.show,
-            Action::ToggleCheck => self.show_check = !self.show_check,
-            Action::TogglePlaylist => self.playlist.show = !self.playlist.show,
+            Action::ToggleInfo => self.toggle_panel(Panel::Info),
+            Action::ToggleMarkers => self.toggle_panel(Panel::Markers),
+            Action::ToggleCheck => self.toggle_panel(Panel::Check),
+            Action::TogglePlaylist => self.toggle_panel(Panel::Playlist),
             Action::PlaylistNext => self.open_neighbour(1, ctx),
             Action::PlaylistPrevious => self.open_neighbour(-1, ctx),
             Action::OpenSettings => self.settings_win.toggle(ctx),
@@ -1432,11 +1458,13 @@ impl LanternApp {
                 if let Some(s) = &self.session {
                     self.check.start(s, self.check_level(), ctx);
                 }
-                self.show_check = true;
+                self.show_panel(Panel::Check);
             }
             Action::AddMarker => {
                 let env = self.marker_env();
                 self.markers.add(&env);
+                // Its comment is typed in the panel.
+                self.show_panel(Panel::Markers);
             }
             Action::NextMarker => {
                 if let Some(f) = self.markers.next_frame(self.current) {
@@ -1450,7 +1478,7 @@ impl LanternApp {
                     self.seek(f);
                 }
             }
-            Action::ToggleScopes => self.scope.show = !self.scope.show,
+            Action::ToggleScopes => self.toggle_panel(Panel::Scopes),
             Action::ToggleHud => self.show_hud = !self.show_hud,
             Action::ToggleProbe => self.show_probe = !self.show_probe,
             Action::ShowKeys => self.show_keys = !self.show_keys,
@@ -2161,7 +2189,7 @@ impl LanternApp {
                 self.open_dialog(ui.ctx());
             }
             ui.separator();
-            if level >= 3 {
+            if level >= 2 {
                 self.channel_menu(ui);
             } else {
                 self.channel_buttons(ui);
@@ -2181,7 +2209,7 @@ impl LanternApp {
             if ui.selectable_label(is_100, "1:1").on_hover_text(self.keys.hint(Action::Zoom100)).clicked() {
                 self.for_views(|v| v.set_zoom(1.0));
             }
-            if level < 3 {
+            if level < 2 {
                 ui.label(RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).monospace())
                     .on_hover_text(format!("Wheel: zoom · Middle-drag: pan · Double-click: fit\n{}", self.keys.hint(Action::Zoom200)));
             }
@@ -2192,7 +2220,7 @@ impl LanternApp {
             let left_end = ui.min_rect().right();
             let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let edge = ui.max_rect().right();
-                self.bar_right(ui, level >= 2);
+                self.bar_right(ui);
                 edge - ui.min_rect().left()
             });
             // Both groups and the gap between them: more than the bar has, and they overlap.
@@ -2279,9 +2307,8 @@ impl LanternApp {
         }
     }
 
-    /// The right of the top bar, drawn right to left: Keys, Settings, the panel toggles and the
-    /// warnings. `fold`: the panel toggles in one menu.
-    fn bar_right(&mut self, ui: &mut Ui, fold: bool) {
+    /// The right of the top bar, drawn right to left: Keys, Settings and the warnings.
+    fn bar_right(&mut self, ui: &mut Ui) {
         let pin_hover = if self.on_top { "Always on top: on. Click to let other windows cover it." } else { "Always on top: keep the window above other windows" };
         let pin_hover = format!("{pin_hover} ({})", self.keys.keys_text(Action::AlwaysOnTop));
         if icon_button(ui, self.on_top, true, |p, r, c| pin_icon(p, r.center(), c, self.on_top)).on_hover_text(pin_hover).clicked() {
@@ -2291,23 +2318,10 @@ impl LanternApp {
         if ui.selectable_label(self.settings_win.is_open(), "Settings").on_hover_text(self.keys.hint(Action::OpenSettings)).clicked() {
             self.settings_win.toggle(ui.ctx());
         }
-        ui.separator();
-        if fold {
-            let open = [self.show_info, self.markers.show, self.show_check, self.disc.show && self.disc.is_open(), self.scope.show, self.show_hud];
-            let n = open.iter().filter(|&&o| o).count();
-            let text = if n > 0 { RichText::new(format!("Panels ({n})")).color(theme::ACCENT_TEXT) } else { RichText::new("Panels") };
-            ui.menu_button(text, |ui| {
-                ui.set_min_width(160.0);
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| self.panel_toggles(ui));
-            })
-            .response
-            .on_hover_text("Info, markers, check, scopes, HUD");
-        } else {
-            self.panel_toggles(ui);
-        }
         // Markers that are not on disk stay in the list until they are; the rest can be dismissed.
         let snapshot: Vec<String> = self.markers.save_problem().into_iter().chain(self.warnings.iter().cloned()).collect();
         if !snapshot.is_empty() {
+            ui.separator();
             let text = format!("! {}", if snapshot.len() == 1 { "1 warning".into() } else { format!("{} warnings", snapshot.len()) });
             let mut dismiss = false;
             let mut copy_warn = false;
@@ -2345,57 +2359,229 @@ impl LanternApp {
         }
     }
 
-    /// Info, Markers, Check (Disc), Scopes, HUD: in the bar (drawn right to left, so placed in
-    /// reverse) or top down in its Panels menu.
-    fn panel_toggles(&mut self, ui: &mut Ui) {
-        let in_bar = ui.layout().main_dir() == egui::Direction::RightToLeft;
-        let mut order = [6, 0, 1, 2, 3, 4, 5];
-        if in_bar {
-            order.reverse();
+    /// Is `panel` open (it may be out of the way while playing)?
+    fn is_open(&self, panel: Panel) -> bool {
+        match panel {
+            Panel::Scopes => self.scope.show,
+            Panel::Markers => self.markers.show,
+            Panel::Check => self.show_check,
+            Panel::Info => self.show_info,
+            Panel::Playlist => self.playlist.show,
+            Panel::Disc => self.disc.show && self.disc.is_open(),
         }
-        for i in order {
-            match i {
-                6 => {
-                    ui.toggle_value(&mut self.playlist.show, "Playlist").on_hover_text(self.keys.hint(Action::TogglePlaylist));
-                }
-                0 => {
-                    ui.toggle_value(&mut self.show_info, "Info").on_hover_text(self.keys.hint(Action::ToggleInfo));
-                }
-                1 => {
-                    ui.toggle_value(&mut self.markers.show, "Markers").on_hover_text(self.keys.hint(Action::ToggleMarkers));
-                }
-                2 => {
-                    // The badge: findings of the latest check, in the warning colour while closed.
-                    let findings = self.check.findings_count().filter(|&n| n > 0);
-                    let label = if self.check.running() {
-                        "Check …".to_string()
-                    } else if let Some(n) = findings {
-                        format!("Check ({n})")
-                    } else {
-                        "Check".to_string()
-                    };
-                    let mut text = RichText::new(label);
-                    if !self.show_check && findings.is_some() {
-                        text = text.color(crate::theme::WARN_TEXT);
-                    }
-                    ui.toggle_value(&mut self.show_check, text).on_hover_text(self.keys.hint(Action::ToggleCheck));
-                }
-                3 => {
-                    if self.disc.is_open() {
-                        ui.toggle_value(&mut self.disc.show, "Disc").on_hover_text("The disc's titles, chapters and menus");
-                    }
-                }
-                4 => {
-                    ui.toggle_value(&mut self.scope.show, "Scopes").on_hover_text(self.keys.hint(Action::ToggleScopes));
-                    if in_bar {
-                        ui.separator();
-                    }
-                }
-                5 => {
-                    ui.toggle_value(&mut self.show_hud, "HUD").on_hover_text(self.keys.hint(Action::ToggleHud));
-                }
-                _ => {}
+    }
+
+    fn set_open(&mut self, panel: Panel, open: bool) {
+        match panel {
+            Panel::Scopes => self.scope.show = open,
+            Panel::Markers => self.markers.show = open,
+            Panel::Check => self.show_check = open,
+            Panel::Info => self.show_info = open,
+            Panel::Playlist => self.playlist.show = open,
+            Panel::Disc => self.disc.show = open,
+        }
+    }
+
+    /// A panel's button or key.
+    fn toggle_panel(&mut self, panel: Panel) {
+        let open = self.dock.toggle(panel, self.is_open(panel), self.play.playing);
+        self.set_open(panel, open);
+    }
+
+    /// Open `panel` (or bring it back, if playback put it away); never closes it.
+    fn show_panel(&mut self, panel: Panel) {
+        self.dock.toggle(panel, false, self.play.playing);
+        self.set_open(panel, true);
+    }
+
+    /// The rail at the right edge: a button for every panel.
+    fn rail(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let over = self.dock.over(self.play.playing);
+        for panel in Panel::ALL {
+            if panel == Panel::Disc && !self.disc.is_open() {
+                continue;
             }
+            // Between the docked panels and those over the picture.
+            if panel == Panel::Check {
+                ui.separator();
+            }
+            let open = self.is_open(panel);
+            let lit = open && (!panel.is_over() || over == Some(panel));
+            let badge = match panel {
+                Panel::Check if self.check.running() => Some("…".to_string()),
+                Panel::Check => self.check.findings_count().filter(|&n| n > 0).map(|n| if n > 99 { "99+".into() } else { n.to_string() }),
+                _ => None,
+            };
+            let mut tip = match panel {
+                Panel::Scopes => self.keys.hint(Action::ToggleScopes),
+                Panel::Markers => self.keys.hint(Action::ToggleMarkers),
+                Panel::Check => self.keys.hint(Action::ToggleCheck),
+                Panel::Info => self.keys.hint(Action::ToggleInfo),
+                Panel::Playlist => self.keys.hint(Action::TogglePlaylist),
+                Panel::Disc => "The disc's titles, chapters and menus".into(),
+            };
+            if let (Panel::Check, Some(n)) = (panel, self.check.findings_count().filter(|&n| n > 0)) {
+                tip += &format!("\n{n} finding{} in the last check", if n == 1 { "" } else { "s" });
+            }
+            if open && !lit {
+                tip += "\nOut of the way while playing: click to show it, or pin it";
+            }
+            if crate::dock::rail_button(ui, panel, open, lit, badge.as_deref()).on_hover_text(tip).clicked() {
+                self.toggle_panel(panel);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    /// A panel's first line: its name, `extra` buttons and a close button (right to left).
+    fn panel_header(&mut self, ui: &mut Ui, panel: Panel, extra: impl FnOnce(&mut Self, &mut Ui)) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(panel.name()).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("×").on_hover_text("Close").clicked() {
+                    self.set_open(panel, false);
+                }
+                extra(self, ui);
+            });
+        });
+        ui.add_space(2.0);
+    }
+
+    /// Beside the picture: scopes and markers, stacked when both are open.
+    fn docked(&mut self, ui: &mut Ui) {
+        let scopes = self.scope.show && !self.dock.scopes_undocked;
+        let markers = self.markers.show;
+        if !scopes && !markers {
+            return;
+        }
+        // Never more than half the window, so the picture always keeps the rest.
+        let max = (ui.available_width() * 0.5).max(260.0);
+        egui::Panel::right("dock").resizable(true).default_size(380.0).size_range(260.0..=max).show(ui, |ui| {
+            if scopes && markers {
+                let h = ui.available_height();
+                let frame = egui::Frame::NONE.inner_margin(egui::Margin { bottom: 6, ..Default::default() });
+                egui::Panel::top("dock-scopes").frame(frame).resizable(true).default_size(h * 0.6).size_range(120.0..=(h - 180.0).max(120.0)).show(ui, |ui| self.docked_scopes(ui));
+                ui.add_space(6.0);
+            } else if scopes {
+                self.docked_scopes(ui);
+            }
+            if markers {
+                self.panel_header(ui, Panel::Markers, |_, _| {});
+                self.markers_panel(ui);
+            }
+        });
+    }
+
+    fn docked_scopes(&mut self, ui: &mut Ui) {
+        self.panel_header(ui, Panel::Scopes, |app, ui| {
+            if ui.small_button("Own window").on_hover_text("Show the scopes in a window of their own, for example on a second monitor").clicked() {
+                app.dock.scopes_undocked = true;
+                ui.ctx().request_repaint();
+            }
+        });
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.scopes_panel(ui));
+    }
+
+    /// The panel over the picture's edge (`area`: the viewer), if one shows.
+    fn over_picture(&mut self, ui: &mut Ui, area: egui::Rect, panel: Option<Panel>) {
+        (self.playlist_rect, self.covered) = (None, 0.0);
+        let Some(panel) = panel else { return };
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt("over"));
+        let max = (area.width() * 0.5).max(240.0);
+        // The playlist at the left, as it was; the others next to the rail.
+        let side = if panel == Panel::Playlist { egui::Panel::left("over-left") } else { egui::Panel::right("over-right") };
+        let r = side.resizable(true).default_size(340.0).size_range(220.0..=max).show(ui, |ui| {
+            // The picture beneath gets no clicks, drags or wheel through the panel.
+            ui.interact(ui.max_rect().expand(8.0), ui.scope_id().with("back"), Sense::click_and_drag());
+            self.panel_header(ui, panel, |app, ui| {
+                let tip = if app.dock.pinned { "Pinned: stays while playing. Click to put it away during playback." } else { "Pin: keep this panel while playing" };
+                if icon_button(ui, app.dock.pinned, true, |p, r, c| pin_icon(p, r.center(), c, app.dock.pinned)).on_hover_text(tip).clicked() {
+                    app.dock.pinned = !app.dock.pinned;
+                }
+            });
+            match panel {
+                Panel::Check => self.check_panel(ui),
+                Panel::Info => self.info_panel(ui),
+                Panel::Playlist => self.playlist_panel(ui),
+                Panel::Disc => {
+                    let (fx, goto) = self.disc.panel(ui, self.current);
+                    self.disc_effects(fx);
+                    if let Some(f) = goto {
+                        self.seek(f);
+                    }
+                }
+                Panel::Scopes | Panel::Markers => {}
+            }
+        });
+        if panel == Panel::Playlist {
+            self.playlist_rect = Some(r.response.rect);
+        } else {
+            self.covered = r.response.rect.width();
+        }
+    }
+
+    /// The scopes in their own window. It is drawn with this one; the measurement is made while
+    /// this window paints, so after a new frame it needs one more pass to catch up.
+    fn scopes_window(&mut self, ctx: &egui::Context) {
+        if !self.scope.show || !self.dock.scopes_undocked {
+            (self.scopes_start, self.scopes_drawn) = (None, None);
+            return;
+        }
+        let [x, y, w, h] = match self.scopes_start {
+            Some(s) => s,
+            None => {
+                let outer = ctx.input(|i| i.viewport().outer_rect);
+                let at = outer.map_or(egui::pos2(100.0, 100.0), |r| egui::pos2(r.right() - 480.0, r.top() + 90.0));
+                let s = crate::dock::reachable(self.dock.scopes_window, ctx.pixels_per_point()).unwrap_or([at.x, at.y, 420.0, 760.0]);
+                self.scopes_start = Some(s);
+                s
+            }
+        };
+        let level = if self.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("Lantern scopes")
+            .with_position([x, y])
+            .with_inner_size([w, h])
+            .with_min_inner_size([260.0, 200.0])
+            .with_drag_and_drop(false)
+            .with_window_level(level);
+        if let Some(icon) = self.icon.get_or_insert_with(crate::art::window_icon) {
+            builder = builder.with_icon(icon.clone());
+        }
+        let mut actions = Vec::new();
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("scopes"), builder, |ui, _| {
+            let (close, outer, inner, minimized) = ui.ctx().input(|i| {
+                let v = i.viewport();
+                (v.close_requested(), v.outer_rect, v.inner_rect, v.minimized == Some(true))
+            });
+            if close {
+                self.scope.show = false;
+            }
+            if let (Some(o), Some(i), false) = (outer, inner, minimized) {
+                self.dock.scopes_window = Some([o.min.x, o.min.y, i.width(), i.height()]);
+            }
+            // Lantern's keys work here too.
+            actions.extend(self.take_actions(ui.ctx()).0);
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    if ui.small_button("Dock").on_hover_text("Back into Lantern's window, beside the picture").clicked() {
+                        self.dock.scopes_undocked = false;
+                        ctx.request_repaint();
+                    }
+                });
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.scopes_panel(ui));
+            });
+        });
+        if !actions.is_empty() {
+            for a in actions {
+                self.run(a, ctx);
+            }
+            ctx.request_repaint();
+        }
+        if self.scopes_drawn != self.scope_key {
+            self.scopes_drawn = self.scope_key;
+            ctx.request_repaint();
         }
     }
 
@@ -2444,6 +2630,8 @@ impl LanternApp {
         } else {
             return;
         };
+        // Clear of the panel over the picture.
+        let rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x - self.covered, rect.max.y));
         let painter = ui.painter_at(rect);
         let color = color.gamma_multiply(alpha);
         let galley = painter.layout(text, FontId::proportional(14.0), color, (rect.width() - 60.0).max(100.0));
@@ -2720,6 +2908,8 @@ impl LanternApp {
             ui.separator();
             ui.label("Deinterlace");
             self.deinterlace_choices(ui);
+            ui.separator();
+            ui.checkbox(&mut self.show_hud, "Technical readout").on_hover_text(self.keys.hint(Action::ToggleHud));
             ui.separator();
             ui.label(RichText::new("A LUT, when on, replaces the view transform.\nLinear sources: exposure applies before it.").weak().small());
             ui.label(RichText::new(self.keys.hint(Action::ViewNext)).weak().small());
@@ -3802,7 +3992,7 @@ impl LanternApp {
             let name = b.compare.session.display_name();
             let label = |r: egui::Rect, text: String, color: Color32| {
                 let g = painter.layout_no_wrap(text, FontId::proportional(15.0), color);
-                let at = egui::pos2(r.max.x - 12.0 - g.size().x, r.min.y + 10.0);
+                let at = egui::pos2(r.max.x.min(rect.max.x - self.covered) - 12.0 - g.size().x, r.min.y + 10.0);
                 let pill = egui::Rect::from_min_size(at, g.size()).expand2(vec2(6.0, 3.0));
                 painter.rect_filled(pill, 4.0, theme::OVERLAY_BG);
                 painter.rect_stroke(pill, 4.0, egui::Stroke::new(1.0, theme::OVERLAY_BORDER), egui::StrokeKind::Inside);
@@ -4361,12 +4551,12 @@ impl eframe::App for LanternApp {
         // no pointer moves meanwhile, so the cursor is asked of the system.
         let dragging_in = ctx.input(|i| !i.raw.hovered_files.is_empty());
         let over_playlist = |ctx: &egui::Context, rect: Option<egui::Rect>| rect.is_some_and(|r| crate::playlist::os_cursor(ctx).is_some_and(|p| r.contains(p)));
-        self.playlist.drop_hover = dragging_in && self.playlist.show && over_playlist(&ctx, self.playlist_rect);
-        if dragging_in && self.playlist.show {
+        self.playlist.drop_hover = dragging_in && over_playlist(&ctx, self.playlist_rect);
+        if dragging_in && self.playlist_rect.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| { let p = f.path(); (!p.as_os_str().is_empty()).then(|| p.to_path_buf()) }).collect());
-        if !dropped.is_empty() && self.playlist.show && over_playlist(&ctx, self.playlist_rect) {
+        if !dropped.is_empty() && over_playlist(&ctx, self.playlist_rect) {
             self.playlist.drop_hover = false;
             self.playlist.add_paths(dropped);
         } else if let Some(p) = dropped.first().cloned() {
@@ -4456,45 +4646,31 @@ impl eframe::App for LanternApp {
             self.last_title = title;
         }
 
-        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
-        if self.b.is_some() {
-            egui::Panel::top("compare-bar").show(ui, |ui| self.compare_bar(ui));
-        }
-        egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
-        self.playlist_rect = None;
-        if self.playlist.show {
-            let max = (ui.available_width() * 0.4).max(240.0);
-            let r = egui::Panel::left("playlist").resizable(true).default_size(320.0).size_range(220.0..=max).show(ui, |ui| self.playlist_panel(ui));
-            self.playlist_rect = Some(r.response.rect);
-        }
-        if self.show_info {
-            // Never more than half the window, so the image always keeps the rest.
-            let max = (ui.available_width() * 0.5).max(200.0);
-            egui::Panel::right("info").resizable(true).default_size(340.0).size_range(200.0..=max).show(ui, |ui| self.info_panel(ui));
-        }
-        if self.disc.show && self.disc.is_open() {
-            let max = (ui.available_width() * 0.5).max(240.0);
-            let current = self.current;
-            let mut result = (Vec::new(), None);
-            egui::Panel::right("disc").resizable(true).default_size(300.0).size_range(220.0..=max).show(ui, |ui| result = self.disc.panel(ui, current));
-            self.disc_effects(result.0);
-            if let Some(f) = result.1 {
-                self.seek(f);
+        // One panel at a time over the picture, away while playing; it comes back while files are
+        // dragged in, for the playlist to take them.
+        let open = Panel::OVER.map(|p| self.is_open(p));
+        for (p, open) in Panel::OVER.into_iter().zip(self.dock.settle(open, self.play.playing)) {
+            if self.is_open(p) != open {
+                self.set_open(p, open);
             }
         }
-        if self.markers.show {
-            let max = (ui.available_width() * 0.5).max(240.0);
-            egui::Panel::right("markers").resizable(true).default_size(320.0).size_range(240.0..=max).show(ui, |ui| self.markers_panel(ui));
+        let over = if dragging_in && self.playlist.show { Some(Panel::Playlist) } else { self.dock.over(self.play.playing) };
+        if !self.dock.hidden {
+            egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
+            if self.b.is_some() {
+                egui::Panel::top("compare-bar").show(ui, |ui| self.compare_bar(ui));
+            }
+            egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
+            let frame = egui::Frame::NONE.fill(theme::PANEL_BG).inner_margin(egui::Margin::symmetric(3, 6));
+            egui::Panel::right("rail").frame(frame).resizable(false).exact_size(crate::dock::RAIL).show(ui, |ui| self.rail(ui));
+            self.docked(ui);
         }
-        if self.show_check {
-            let max = (ui.available_width() * 0.5).max(240.0);
-            egui::Panel::right("check").resizable(true).default_size(320.0).size_range(240.0..=max).show(ui, |ui| self.check_panel(ui));
-        }
-        if self.scope.show {
-            let max = (ui.available_width() * 0.5).max(260.0);
-            egui::Panel::right("scopes").resizable(true).default_size(380.0).size_range(260.0..=max).show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.scopes_panel(ui)));
-        }
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.viewer(ui, &state));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            let area = ui.max_rect();
+            self.viewer(ui, &state);
+            self.over_picture(ui, area, over);
+        });
+        self.scopes_window(&ctx);
         self.keys_window(&ctx);
         if let Some(s) = self.settings_win.update(&ctx) {
             self.apply_live(&s);
@@ -4949,7 +5125,7 @@ struct BarFit {
 }
 
 impl BarFit {
-    const LEVELS: usize = 4;
+    const LEVELS: usize = 3;
 
     /// After drawing at the current level: `need` is the width it took, `avail` the bar's width.
     /// True when the level changed (the frame is then redrawn before it is shown).

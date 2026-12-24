@@ -53,6 +53,11 @@ pub struct Layout {
     pub playlist: bool,
     /// The playlist as one flat list (off: grouped by folder).
     pub playlist_flat: bool,
+    /// The panel over the picture stays while playing.
+    pub panel_pinned: bool,
+    /// The scopes have their own window, and its place: x, y, width, height (all 0: none yet).
+    pub scopes_undocked: bool,
+    pub scopes_window: [f32; 4],
     pub hud: bool,
     pub probe: bool,
     pub scopes: bool,
@@ -102,6 +107,9 @@ impl Default for Layout {
             check: false,
             playlist: false,
             playlist_flat: false,
+            panel_pinned: false,
+            scopes_undocked: false,
+            scopes_window: [0.0; 4],
             hud: false,
             probe: true,
             scopes: false,
@@ -152,6 +160,10 @@ impl Layout {
         out += &b("check", self.check);
         out += &b("playlist", self.playlist);
         out += &b("playlist_flat", self.playlist_flat);
+        out += &b("panel_pinned", self.panel_pinned);
+        out += &b("scopes_undocked", self.scopes_undocked);
+        let place: Vec<String> = self.scopes_window.iter().map(|v| format!("{:?}", if v.is_finite() { *v } else { 0.0 })).collect();
+        out += &format!("scopes_window = [{}]\n", place.join(", "));
         out += &b("hud", self.hud);
         out += &b("probe", self.probe);
         out += &b("scopes", self.scopes);
@@ -335,6 +347,9 @@ mod tests {
             check: true,
             playlist: true,
             playlist_flat: true,
+            panel_pinned: true,
+            scopes_undocked: true,
+            scopes_window: [-1200.0, 40.5, 420.0, 800.0],
             hud: true,
             probe: false,
             scopes: true,
