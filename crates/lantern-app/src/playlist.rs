@@ -1002,11 +1002,13 @@ fn measure(job: &Job) -> Measured {
             Err(e) => failed(job.kind, e),
         },
         Kind::Sequence | Kind::Still => {
-            let pattern = SeqPattern::from_path(&job.path).map(|(p, _)| p);
+            let (pattern, opened) = SeqPattern::from_path(&job.path).map_or((None, 0), |(p, f)| (Some(p), f));
             let (first, last, count) = match (job.frames, &pattern) {
                 (Some(f), _) => f,
                 (None, None) => (0, 0, 1), // no frame number: a sequence of one
                 (None, Some(p)) => match count_frames(p) {
+                    // Numbers that count no frames: this file is a picture on its own.
+                    Ok((a, b, n)) if lantern_seq::separate_pictures(n, a, b) => (opened, opened, 1),
                     Ok(f) => f,
                     Err(e) => return failed(job.kind, e),
                 },

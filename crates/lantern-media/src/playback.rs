@@ -101,45 +101,39 @@ pub fn newest_ready(target: i64, direction: i64, lookback: i64, range: (i64, i64
 
 // --- Skipping gaps ----------------------------------------------------------------------------
 //
-// With "skip gaps" on, playback and stepping treat the frames that are missing (`gaps`: sorted, no
-// duplicates, in frame numbers) as not there, so a gapped sequence plays as one continuous one.
+// With "skip gaps" on, playback and stepping treat the frames that are missing (`gaps`) as not there, so a gapped sequence plays as one continuous one.
 // Frame numbers, timecode and keycode stay the real ones.
-
-/// Is `frame` one of the gaps?
-pub fn is_gap(frame: i64, gaps: &[i64]) -> bool {
-    gaps.binary_search(&frame).is_ok()
-}
 
 /// The frame played after `current` in `dir`, looping inside `range` and passing over the gaps
 /// (`current` itself if nothing else in the range is there).
-pub fn next_present(current: i64, dir: i64, range: (i64, i64), gaps: &[i64]) -> i64 {
+pub fn next_present(current: i64, dir: i64, range: (i64, i64), gaps: &Gaps) -> i64 {
     let dir = if dir < 0 { -1 } else { 1 };
-    let len = (range.1 - range.0 + 1).max(1);
-    let mut f = current;
-    for _ in 0..=len {
-        f += dir;
+    let mut f = current + dir;
+    // A gap, the wrap to the other end, and a gap there: after that nothing in the range is there.
+    for _ in 0..3 {
         if f > range.1 {
             f = range.0;
         } else if f < range.0 {
             f = range.1;
         }
-        if !is_gap(f, gaps) {
-            return f;
+        match gaps.run_at(f) {
+            None => return f,
+            Some((a, b)) => f = if dir > 0 { b + 1 } else { a - 1 },
         }
     }
     current
 }
 
-pub use lantern_core::Dense;
+pub use lantern_core::{Dense, Gaps};
 
 /// `n` frames that are there after (or, negative, before) `current`, staying inside `bounds` (no
 /// looping): stepping with the arrow keys. From a gap, the first step lands on the nearest
 /// frame in that direction.
-pub fn step_present(current: i64, n: i64, bounds: (i64, i64), gaps: &[i64]) -> i64 {
+pub fn step_present(current: i64, n: i64, bounds: (i64, i64), gaps: &Gaps) -> i64 {
     let d = Dense { first: bounds.0, gaps };
     let Some((lo, hi)) = d.index_range(bounds) else { return current };
     let base = d.index(current);
-    let i = match (is_gap(current, gaps), n.signum()) {
+    let i = match (gaps.contains(current), n.signum()) {
         (true, 1) => base + n - 1,
         (true, -1) => base + n,
         _ => base + n,
@@ -149,21 +143,12 @@ pub fn step_present(current: i64, n: i64, bounds: (i64, i64), gaps: &[i64]) -> i
 
 /// `frame` if it is there, else the nearest frame that is, looking first in `dir` and then the
 /// other way (inside `bounds`).
-pub fn nearest_present(frame: i64, dir: i64, bounds: (i64, i64), gaps: &[i64]) -> i64 {
-    if !is_gap(frame, gaps) {
-        return frame;
-    }
-    let dir = if dir < 0 { -1 } else { 1 };
-    for d in [dir, -dir] {
-        let mut f = frame + d;
-        while f >= bounds.0 && f <= bounds.1 {
-            if !is_gap(f, gaps) {
-                return f;
-            }
-            f += d;
-        }
-    }
-    frame
+pub fn nearest_present(frame: i64, dir: i64, bounds: (i64, i64), gaps: &Gaps) -> i64 {
+    let Some((a, b)) = gaps.run_at(frame) else { return frame };
+    let (before, after) = (a - 1, b + 1);
+    let there = |f: &i64| (bounds.0..=bounds.1).contains(f);
+    let order = if dir < 0 { [before, after] } else { [after, before] };
+    order.into_iter().find(there).unwrap_or(frame)
 }
 
 #[cfg(test)]
@@ -262,7 +247,7 @@ mod tests {
     }
     #[test]
     fn next_present_passes_gaps_and_loops() {
-        let gaps = [3, 4, 9];
+        let gaps: Gaps = [3, 4, 9].into_iter().collect();
         let r = (1, 10);
         assert_eq!(next_present(2, 1, r, &gaps), 5);
         assert_eq!(next_present(5, -1, r, &gaps), 2);
@@ -273,14 +258,14 @@ mod tests {
         assert_eq!(next_present(8, 1, (3, 9), &gaps), 5);
         assert_eq!(next_present(5, -1, (3, 9), &gaps), 8, "from the first frame there back to the last there");
         // Nothing there but the current frame: it stays.
-        assert_eq!(next_present(3, 1, (3, 4), &[3, 4]), 3);
+        assert_eq!(next_present(3, 1, (3, 4), &Gaps::from_runs(vec![(3, 4)])), 3);
         // No gaps: plain stepping.
-        assert_eq!(next_present(4, 1, r, &[]), 5);
+        assert_eq!(next_present(4, 1, r, &Gaps::new()), 5);
     }
 
     #[test]
     fn dense_indices_map_both_ways() {
-        let gaps = [3, 4, 9];
+        let gaps: Gaps = [3, 4, 9].into_iter().collect();
         let d = Dense { first: 1, gaps: &gaps };
         // Frames 1 2 5 6 7 8 10 are there: indices 0..=6.
         let there = [1, 2, 5, 6, 7, 8, 10];
@@ -295,13 +280,22 @@ mod tests {
         let none = Dense::NONE;
         assert_eq!((none.index(7), none.frame(7)), (7, 7));
         // A first frame other than 0, and gaps below it are ignored.
-        let d = Dense { first: 100, gaps: &[50, 102] };
+        let d = Dense { first: 100, gaps: &[50, 102].into_iter().collect() };
         assert_eq!((d.index(103), d.frame(2)), (2, 103));
     }
 
     #[test]
+    fn a_gap_of_any_length_is_passed_at_once() {
+        let end = 900_000_000_000_000;
+        let gaps = Gaps::between(&[1, 2, end]);
+        let r = (1, end);
+        assert_eq!((next_present(2, 1, r, &gaps), next_present(end, -1, r, &gaps), next_present(end, 1, r, &gaps)), (end, 2, 1));
+        assert_eq!((step_present(1, 2, r, &gaps), nearest_present(77, -1, r, &gaps)), (end, 2));
+    }
+
+    #[test]
     fn stepping_counts_frames_that_are_there() {
-        let gaps = [3, 4, 9];
+        let gaps: Gaps = [3, 4, 9].into_iter().collect();
         let b = (1, 10);
         assert_eq!(step_present(2, 1, b, &gaps), 5);
         assert_eq!(step_present(5, -1, b, &gaps), 2);
@@ -317,6 +311,6 @@ mod tests {
         assert_eq!(nearest_present(4, 1, b, &gaps), 5);
         assert_eq!(nearest_present(4, -1, b, &gaps), 2);
         assert_eq!(nearest_present(7, 1, b, &gaps), 7);
-        assert_eq!(nearest_present(10, 1, b, &[10]), 9, "nothing ahead: looks back");
+        assert_eq!(nearest_present(10, 1, b, &Gaps::from_runs(vec![(10, 10)])), 9, "nothing ahead: looks back");
     }
 }

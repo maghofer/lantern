@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use lantern_cache::Loader;
+use lantern_core::Gaps;
 use lantern_seq::{Changes, DirChange, DirWatch, SeqPattern, stat_fresh};
 use parking_lot::Mutex;
 
@@ -380,7 +381,7 @@ pub(crate) fn watch_sequence(w: SeqWatch) {
 fn apply(w: &SeqWatch, s: &Settled, at: Option<Instant>) {
     let mut frames = w.frames.lock();
     merge(&mut frames, &s.new, &s.removed);
-    let gaps = lantern_seq::gaps(&frames);
+    let gaps = Gaps::between(&frames);
     let (first, last) = match (frames.first(), frames.last()) {
         (Some(&a), Some(&b)) => (a, b),
         _ => return,
@@ -388,16 +389,17 @@ fn apply(w: &SeqWatch, s: &Settled, at: Option<Instant>) {
     let count = frames.len();
     drop(frames);
     let refresh: Vec<i64> = s.new.iter().chain(&s.changed).chain(&s.removed).copied().collect();
+    let gaps = Arc::new(gaps);
+    w.loader.set_missing(gaps.clone());
     w.loader.refresh(&refresh);
-    w.loader.mark_missing(&s.removed);
     w.loader.set_extent(first, last);
     w.on_ssd.remove(s.changed.iter().chain(&s.removed).copied());
     let mut info = w.scan.lock();
     info.count = count;
     info.first = first;
     info.last = last;
-    if *info.gaps != gaps {
-        info.gaps = Arc::new(gaps);
+    if info.gaps != gaps {
+        info.gaps = gaps;
     }
     info.live.growing = true;
     info.live.last_change = at;

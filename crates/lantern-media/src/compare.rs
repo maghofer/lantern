@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lantern_cache::{FrameState, Loader, LoaderConfig};
-use lantern_core::{ImageInfo, Timecode};
+use lantern_core::{Gaps, ImageInfo, Timecode};
 use lantern_diskcache::DiskCache;
 
 use crate::Session;
@@ -159,7 +159,7 @@ pub struct Compare {
     a_range: Option<(i64, i64)>,
     b_is_still: bool,
     /// A frames playback skips (A's gaps and B's, in A's numbers), and the mapping their B list was made with.
-    skip: Arc<Vec<i64>>,
+    skip: Arc<Gaps>,
     skip_mapping: Mapping,
 }
 
@@ -186,7 +186,7 @@ impl Compare {
             b_tc: Tc::Unknown,
             a_range: None,
             b_is_still,
-            skip: Arc::new(Vec::new()),
+            skip: Arc::new(Gaps::new()),
             skip_mapping: Mapping { a_anchor: provisional.0, b_anchor: provisional.1, offset: 0, by: SyncBy::Provisional },
             session,
         }
@@ -246,6 +246,7 @@ impl Compare {
     pub fn update(&mut self, a_range: Option<(i64, i64)>) {
         self.a_range = a_range;
         let info = self.session.scan_info();
+        self.b_is_still |= info.single;
         let b_range = info.done.then_some((info.first, info.last));
         let a = Side { tc: self.a_tc, range: self.a_range };
         let b = Side { tc: self.b_tc, range: b_range };
@@ -279,22 +280,20 @@ impl Compare {
     /// put while its own playhead, [`Self::b_playhead`], moves along it): the B frames in RAM,
     /// those missing (gaps, unreadable), and what B covers once listed. A still covers every A
     /// frame and lists none.
-    pub fn timeline(&self) -> (Vec<i64>, Vec<i64>, Option<(i64, i64)>) {
+    pub fn timeline(&self) -> (Vec<i64>, Gaps, Option<(i64, i64)>) {
         if self.mapping.by == SyncBy::Still {
-            return (Vec::new(), Vec::new(), Some((i64::MIN, i64::MAX)));
+            return (Vec::new(), Gaps::new(), Some((i64::MIN, i64::MAX)));
         }
         let synced = Mapping { offset: 0, ..self.mapping };
         let to_a = |b: i64| synced.a_frame(b).expect("not a still");
-        let (cached, mut missing) = self.loader.cached_frames();
-        missing.extend(self.loader.failed_frames());
+        let (cached, missing) = self.loader.cached_frames();
+        let missing = missing.with(self.loader.failed_frames().into_iter().map(|f| (f, f)));
         let info = self.session.scan_info();
-        missing.extend(info.gaps.iter().copied());
         // Frames tried past B's ends before the listing finished are not gaps: outside B.
-        if info.done {
-            missing.retain(|b| (info.first..=info.last).contains(b));
-        }
+        let within = if info.done { (info.first, info.last) } else { (i64::MIN, i64::MAX) };
+        let missing = missing.moved_within(within, to_a(0));
         let extent = (info.done && info.error.is_none()).then(|| (to_a(info.first), to_a(info.last)));
-        (cached.into_iter().map(to_a).collect(), missing.into_iter().map(to_a).collect(), extent)
+        (cached.into_iter().map(to_a).collect(), missing, extent)
     }
 
     /// Where B's playhead sits on its timeline row when A is on frame `a`: `a` plus the offset
@@ -309,16 +308,16 @@ impl Compare {
         !matches!(self.get(a).1, FrameState::Loading | FrameState::NotCached)
     }
 
-    /// The A frames playback skips (sorted; empty: none). B's loader then reads ahead over the B
+    /// The A frames playback skips (empty: none). B's loader then reads ahead over the B
     /// frames that go with the frames that are there, not over those under a gap of A. Called
     /// every UI frame; the same list and mapping as before change nothing.
-    pub fn set_skip(&mut self, gaps: Arc<Vec<i64>>) {
+    pub fn set_skip(&mut self, gaps: Arc<Gaps>) {
         if Arc::ptr_eq(&self.skip, &gaps) && self.skip_mapping == self.mapping {
             return;
         }
         self.skip = gaps;
         self.skip_mapping = self.mapping;
-        let b: Vec<i64> = if self.mapping.by == SyncBy::Still { Vec::new() } else { self.skip.iter().map(|a| self.mapping.b_frame(*a)).collect() };
+        let b = if self.mapping.by == SyncBy::Still { Gaps::new() } else { self.skip.moved_within((i64::MIN, i64::MAX), self.mapping.b_frame(0)) };
         self.loader.set_skip(Arc::new(b));
     }
 
@@ -331,12 +330,14 @@ impl Compare {
             // Skipping gaps: the A frames that are there, one by one (those in a gap do not count).
             let (mut n, mut a) = (0usize, a_from);
             while n < limit && (a - a_last) * dir <= 0 {
-                if self.skip.binary_search(&a).is_err() {
-                    if !self.ready(a) {
-                        break;
-                    }
-                    n += 1;
+                if let Some((first, last)) = self.skip.run_at(a) {
+                    a = if dir > 0 { last + 1 } else { first - 1 };
+                    continue;
                 }
+                if !self.ready(a) {
+                    break;
+                }
+                n += 1;
                 a += dir;
             }
             return n;

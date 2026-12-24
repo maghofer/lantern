@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use lantern_core::Timecode;
+use lantern_core::{Gaps, Timecode};
 use lantern_io::dpx::{self, Probe};
 use lantern_seq::SeqPattern;
 
@@ -107,8 +107,10 @@ fn push_runs(out: &mut Vec<Finding>, frames: &[i64], severity: Severity, kind: K
 pub fn quick(entries: &[(i64, u64)], ext: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     let frames: Vec<i64> = entries.iter().map(|e| e.0).collect();
-    let missing = lantern_seq::gaps(&frames);
-    push_runs(&mut out, &missing, Severity::Warning, Kind::Missing, |n| format!("{} missing", plural(n, "frame", "frames")));
+    for &(first, last) in Gaps::between(&frames).runs() {
+        let text = format!("{} missing", plural((last - first + 1) as usize, "frame", "frames"));
+        out.push(Finding { first, last, severity: Severity::Warning, kind: Kind::Missing, text });
+    }
     let zero: Vec<i64> = entries.iter().filter(|e| e.1 == 0).map(|e| e.0).collect();
     push_runs(&mut out, &zero, Severity::Error, Kind::ZeroByte, |n| format!("{} with no data (0 bytes)", plural(n, "file", "files")));
 

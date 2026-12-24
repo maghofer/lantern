@@ -4,7 +4,7 @@
 //! The wheel zooms around the pointer, Shift+wheel or a middle-button drag moves along, a double
 //! click shows everything again. Zoomed in, the view follows the playhead when it moves out.
 
-use lantern_core::Timecode;
+use lantern_core::{Gaps, Timecode};
 use egui::{Align2, Color32, CursorIcon, FontId, PointerButton, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::ruler::{self, Scale};
@@ -19,7 +19,7 @@ pub struct TimelineData<'a> {
     pub last: i64,
     pub current: i64,
     pub cached: &'a [i64],
-    pub missing: &'a [i64],
+    pub missing: &'a Gaps,
     /// Frames that are there but could not be read.
     pub failed: &'a [i64],
     /// In and out point, if the play range is narrower than the sequence.
@@ -39,7 +39,7 @@ pub struct TimelineData<'a> {
 pub struct BTrack<'a> {
     /// A frames whose B frame is in RAM, and whose B frame is missing.
     pub cached: &'a [i64],
-    pub missing: &'a [i64],
+    pub missing: &'a Gaps,
     /// The A frames B covers (first, last), once B is listed; outside it A has no B frame.
     pub extent: Option<(i64, i64)>,
     /// B's own playhead on its row (A's playhead plus the offset).
@@ -228,13 +228,13 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
         if let Some((a, z)) = b.extent.and_then(|(a, z)| clipped(a, z)) {
             p.rect_filled(span(a, z, y0, y1), 0.0, theme::COMPARE_B_DIM);
         }
-        for (list, color) in [(b.cached, theme::COMPARE_B), (b.missing, theme::STATUS_ALERT)] {
-            let mut v = list.to_vec();
-            v.sort_unstable();
-            v.dedup();
-            for (a, z) in runs(&v).filter_map(|(a, z)| clipped(a, z)) {
-                p.rect_filled(span(a, z, y0, y1), 0.0, color);
-            }
+        let mut cached = b.cached.to_vec();
+        cached.sort_unstable();
+        for (a, z) in runs(&cached).filter_map(|(a, z)| clipped(a, z)) {
+            p.rect_filled(span(a, z, y0, y1), 0.0, theme::COMPARE_B);
+        }
+        for (a, z) in b.missing.runs().iter().filter_map(|&(a, z)| clipped(a, z)) {
+            p.rect_filled(span(a, z, y0, y1), 0.0, theme::STATUS_ALERT);
         }
         p.line_segment([pos2(rect.left(), a_top), pos2(rect.right(), a_top)], Stroke::new(1.0, theme::BORDER_SUBTLE));
         p.text(pos2(rect.left() + 4.0, track + B_ROW * 0.5), Align2::LEFT_CENTER, "B", FontId::monospace(9.5), theme::COMPARE_B.gamma_multiply(0.75));
@@ -252,12 +252,9 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
     for (a, b) in runs(&cached) {
         p.rect_filled(span(a, b, rect.bottom() - 6.0, rect.bottom() - 1.0), 0.0, theme::CACHE_RAM);
     }
-    let mut missing = d.missing.to_vec();
-    missing.sort_unstable();
-    missing.dedup();
-    for (a, b) in runs(&missing) {
+    for &(a, b) in d.missing.runs() {
         if b >= d.first && a <= d.last {
-            p.rect_filled(span(a, b, a_top + 1.0, a_top + 6.0), 0.0, theme::STATUS_ALERT);
+            p.rect_filled(span(a.max(d.first), b.min(d.last), a_top + 1.0, a_top + 6.0), 0.0, theme::STATUS_ALERT);
         }
     }
 
@@ -309,7 +306,7 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
         if let Some((f, tc, fps)) = d.tc {
             tip += &format!("  ·  TC {}", tc.offset(hf - f, fps));
         }
-        if missing.binary_search(&hf).is_ok() {
+        if d.missing.contains(hf) {
             tip += "  ·  missing";
         } else if failed.binary_search(&hf).is_ok() {
             tip += "  ·  cannot be read";

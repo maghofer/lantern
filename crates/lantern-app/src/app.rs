@@ -214,9 +214,9 @@ pub struct LanternApp {
     /// A DVD or Blu-ray, while one is open (its titles are the sessions).
     disc: crate::disc::DiscUi,
     /// Skip the gaps of a sequence (and of B, when open): playback and stepping use only the frames
-    /// that are there. `gap_list` is what is missing, sorted, in A's frame numbers (empty when not skipping).
+    /// that are there. `gap_list` is what is missing, in A's frame numbers (empty when not skipping).
     skip_gaps: bool,
-    gap_list: Arc<Vec<i64>>,
+    gap_list: Arc<playback::Gaps>,
     /// The last jump over a gap (first, last missing frame, when), for the bottom bar.
     gap_note: Option<(i64, i64, Instant)>,
     prev_current: i64,
@@ -400,7 +400,7 @@ impl LanternApp {
             tc_anchor: None,
             step_drag: 0.0,
             synced: 0,
-            gap_list: Arc::new(Vec::new()),
+            gap_list: Arc::default(),
             gap_note: None,
             prev_current: current,
             settings_win: crate::settings_window::SettingsWindow::new(),
@@ -1012,26 +1012,20 @@ impl LanternApp {
 
     /// ... and is there a gap inside `range`?
     fn skipping_in(&self, range: (i64, i64)) -> bool {
-        self.skipping() && self.gap_list.partition_point(|g| *g < range.0) < self.gap_list.partition_point(|g| *g <= range.1)
+        self.skipping() && self.gap_list.below(range.0) < self.gap_list.below(range.1 + 1)
     }
 
     /// What is missing, in A's frame numbers (A's gaps and B's), while skipping; else nothing.
     fn refresh_gaps(&mut self) {
         if !self.skip_gaps {
             if !self.gap_list.is_empty() {
-                self.gap_list = Arc::new(Vec::new());
+                self.gap_list = Arc::default();
             }
         } else {
             let a = self.session.as_ref().map(|s| s.scan_info().gaps).unwrap_or_default();
             let merged = match &self.b {
                 None => a,
-                Some(b) => {
-                    let mut v = a.to_vec();
-                    v.extend(b.compare.timeline().1);
-                    v.sort_unstable();
-                    v.dedup();
-                    Arc::new(v)
-                }
+                Some(b) => Arc::new(a.with(b.compare.timeline().1.runs().iter().copied())),
             };
             if *merged != *self.gap_list {
                 self.gap_list = merged;
@@ -1082,7 +1076,7 @@ impl LanternApp {
         let dir = (self.current - prev).signum();
         let (a, b) = (prev + dir, self.current - dir);
         let (lo, hi) = (a.min(b), a.max(b));
-        if (lo..=hi).all(|f| playback::is_gap(f, &self.gap_list)) {
+        if self.gap_list.run_at(lo).is_some_and(|r| r.1 >= hi) {
             self.gap_note = Some((lo, hi, Instant::now()));
         }
     }
@@ -1780,7 +1774,7 @@ impl LanternApp {
             return;
         };
         let lut = self.luts.active().map(|l| l.1);
-        let name = crate::still::still_name(&session.path_for(s.frame), session.pattern.is_some(), s.frame);
+        let name = crate::still::still_name(&session.path_for(s.frame), session.is_sequence(), s.frame);
         let job = crate::still::StillJob {
             image: s.image.clone(),
             lut,
@@ -1846,15 +1840,12 @@ impl LanternApp {
     /// Stop and go to the next (`dir` 1) or previous (-1) place with something wrong: frames
     /// missing (unless gaps are skipped) or unreadable, and what the check found.
     fn go_to_problem(&mut self, dir: i64) {
-        let mut frames = self.loader.failed_frames();
+        let frames = self.loader.failed_frames();
         let mut found = self.check.findings();
         if self.skipping() {
-            found.retain(|(first, _)| !playback::is_gap(*first, &self.gap_list));
+            found.retain(|(first, _)| !self.gap_list.contains(*first));
         } else {
-            frames.extend(self.loader.cached_frames().1);
-            if let Some(s) = &self.session {
-                frames.extend(s.scan_info().gaps.iter().copied());
-            }
+            found.extend_from_slice(self.loader.cached_frames().1.runs());
         }
         let all = crate::check::problems(frames, found);
         let at = if dir > 0 { all.iter().position(|(f, _)| *f > self.current) } else { all.iter().rposition(|(f, _)| *f < self.current) };
@@ -3322,10 +3313,6 @@ impl LanternApp {
             });
         });
         let (cached, missing) = self.loader.cached_frames();
-        let mut missing = missing;
-        if let Some(s) = &scan {
-            missing.extend(s.gaps.iter().copied());
-        }
         let failed = self.loader.failed_frames();
         let range = (self.range_in.is_some() || self.range_out.is_some()).then(|| self.play_range());
         let ssd = self.session.as_ref().map(|s| s.ssd_runs()).unwrap_or_default();

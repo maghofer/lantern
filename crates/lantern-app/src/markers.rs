@@ -108,7 +108,7 @@ pub struct Markers {
     pub show: bool,
     cfg: MarkerSettings,
     media: Option<MediaId>,
-    watched: Option<PathBuf>,
+    watched: Option<(PathBuf, bool)>,
     serial: u64,
     load: Load,
     file: Option<MarkerFile>,
@@ -215,7 +215,7 @@ fn drive_map() -> Vec<(char, String)> {
 fn media_id(s: &Session) -> MediaId {
     let folder = s.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let info = s.scan_info();
-    match &s.pattern {
+    match s.pattern.as_ref().filter(|_| s.is_sequence()) {
         Some(p) => MediaId {
             name: match p.prefix.trim_end_matches(['.', '_', '-', ' ']) {
                 "" => "sequence".to_string(),
@@ -312,7 +312,8 @@ impl Markers {
         // The file is found by the sequence's pattern (`reel_####.dpx`): wait for the folder's
         // listing if only that shows how the numbers are padded.
         let session = session.filter(|s| s.pattern.as_ref().is_none_or(|p| p.padding_certain()) || s.scan_info().done);
-        let path = session.map(|s| s.path.clone());
+        // (Listed, a file may turn out to be a picture on its own.)
+        let path = session.map(|s| (s.path.clone(), s.is_sequence()));
         if path == self.watched {
             return;
         }

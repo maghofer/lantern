@@ -95,7 +95,7 @@ fn growing_sequence_is_followed() {
 
     // Frame 8 is deleted: a gap.
     std::fs::remove_file(path(&dir, 8)).unwrap();
-    wait_for("the gap at 8", || session.scan_info().gaps.as_slice() == [8]);
+    wait_for("the gap at 8", || session.scan_info().gaps.runs() == [(8, 8)]);
     loader.set_playhead(8, 0);
     wait_for("8 missing", || matches!(loader.get(8), FrameState::Missing));
 
@@ -130,6 +130,36 @@ fn a_sequence_without_padding_shows_all_its_frames() {
     assert_eq!((info.first, info.last, info.count, info.gaps.len()), (1, 120, 120, 0));
     assert_eq!(session.display_name(), "frame_#.dpx");
     assert_eq!(session.path_for(7), dir.join("frame_7.dpx"));
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files named by the time of day are pictures on their own: only the opened one is shown, and the
+/// numbers between them are not taken for missing frames.
+#[test]
+fn files_named_by_time_open_as_single_pictures() {
+    let dir = scratch("by-time");
+    for t in ["093012345", "153012345", "153013001"] {
+        std::fs::write(dir.join(format!("PXL_20231224_{t}.dpx")), frame_bytes(tc_of(1))).unwrap();
+    }
+    let loader = Arc::new(Loader::new(LoaderConfig { threads: 2, budget_bytes: 64 << 20 }));
+    let session = Session::open(&dir.join("PXL_20231224_153012345.dpx"), &loader);
+    wait_for("the listing", || session.scan_info().done);
+    let info = session.scan_info();
+    assert_eq!((info.first, info.last, info.count, info.gaps.len(), info.single), (153_012_345, 153_012_345, 1, 0, true));
+    assert!(!session.is_sequence() && !session.can_watch());
+    assert_eq!(session.display_name(), "PXL_20231224_153012345.dpx");
+    wait_for("the picture", || shown_tc(&loader, 153_012_345).is_some());
+    drop(session);
+
+    // Numbers far apart that still count as one sequence: listed at once, however many are missing.
+    std::fs::write(dir.join("scan_0000001.dpx"), frame_bytes(tc_of(1))).unwrap();
+    std::fs::write(dir.join("scan_0900000.dpx"), frame_bytes(tc_of(2))).unwrap();
+    let session = Session::open(&dir.join("scan_0000001.dpx"), &loader);
+    wait_for("the listing", || session.scan_info().done);
+    let info = session.scan_info();
+    assert_eq!((info.count, info.gaps.runs(), info.single), (2, [(2, 899_999)].as_slice(), false));
+    wait_for("a missing frame", || matches!(loader.get(500_000), FrameState::Missing));
     drop(session);
     let _ = std::fs::remove_dir_all(&dir);
 }

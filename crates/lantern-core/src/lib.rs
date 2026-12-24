@@ -6,12 +6,14 @@
 pub mod buffers;
 pub mod bytes;
 pub mod dense;
+pub mod gaps;
 pub mod metadata;
 pub mod pixel;
 pub mod timecode;
 
 pub use bytes::{ByteSource, FileBytes, MemBytes};
 pub use dense::Dense;
+pub use gaps::Gaps;
 pub use metadata::{MetaEntry, Metadata};
 pub use pixel::{
     Cfa, ChannelLayout, ColorMatrix, ImageInfo, Packing, PixelLayout, Planar, PlanarColor, Planes, Range, RawImage, SampleType, Transfer, YuvCoeffs, YuvMatrix,

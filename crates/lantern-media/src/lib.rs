@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use lantern_cache::{FrameSource, LoadError};
-use lantern_core::RawImage;
+use lantern_core::{Gaps, RawImage};
 use lantern_io::IoError;
 use lantern_diskcache::{Key, Progress};
 use lantern_seq::SeqPattern;
@@ -279,7 +279,10 @@ pub struct ScanInfo {
     pub count: usize,
     pub first: i64,
     pub last: i64,
-    pub gaps: Arc<Vec<i64>>,
+    pub gaps: Arc<Gaps>,
+    /// The numbers in the folder do not count frames ([`lantern_seq::separate_pictures`]): only the
+    /// opened file is shown, as a single picture.
+    pub single: bool,
     pub error: Option<String>,
     pub elapsed: Duration,
     /// Movies: their audio streams (empty for sequences; known once the movie is open).
@@ -375,9 +378,11 @@ impl Session {
                 let job = w.clone();
                 let start: StartWatch = Arc::new(move || {
                     let w = w.clone();
-                    if w.ctl.running() || !w.scan.lock().done {
+                    let s = w.scan.lock();
+                    if w.ctl.running() || !s.done || s.single {
                         return;
                     }
+                    drop(s);
                     let _ = std::thread::Builder::new().name("lantern-watch".into()).spawn(move || live::watch_sequence(w));
                 });
                 start_watch = Some(start.clone());
@@ -551,7 +556,12 @@ impl Session {
 
     /// Can this session follow media still being written (a sequence, or an MXF)?
     pub fn can_watch(&self) -> bool {
-        self.start_watch.is_some()
+        self.start_watch.is_some() && !self.scan.lock().single
+    }
+
+    /// Is this an image sequence (also one with a single frame so far), not a picture on its own?
+    pub fn is_sequence(&self) -> bool {
+        self.pattern.is_some() && !self.scan.lock().single
     }
 
     /// Is it watching for new frames now?
@@ -598,7 +608,7 @@ impl Session {
         if let Some(n) = &self.name {
             return n.clone();
         }
-        match &self.pattern {
+        match self.pattern.as_ref().filter(|_| self.is_sequence()) {
             Some(p) => format!("{}{}{}", p.prefix, "#".repeat(p.padding()), p.suffix),
             None => self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         }
@@ -639,7 +649,7 @@ impl Session {
             return None;
         }
         let (a, b) = (range.0.max(info.first), range.1.min(info.last));
-        let frames: Vec<i64> = (a..=b).filter(|f| info.gaps.binary_search(f).is_err()).collect();
+        let frames: Vec<i64> = info.gaps.present((a, b)).collect();
         let paths = frames.iter().map(|&f| self.path_for(f)).collect();
         let on_ssd = self.on_ssd.clone();
         let progress = disk.prefetch(paths, 2, self.cancel.clone(), Arc::new(move |i| on_ssd.insert(frames[i])));
@@ -688,19 +698,24 @@ fn scan_thread(w: live::SeqWatch, start: i64, opened_at: Instant, ssd: Option<(A
     }
     frames.sort_unstable();
     frames.dedup();
-    let gaps = lantern_seq::gaps(&frames);
+    let single = matches!((frames.first(), frames.last()), (Some(&a), Some(&b)) if lantern_seq::separate_pictures(frames.len(), a, b));
+    if single {
+        frames = vec![start];
+    }
+    let gaps = Arc::new(Gaps::between(&frames));
     let (first, last) = match (frames.first(), frames.last()) {
         (Some(&a), Some(&b)) => (a, b),
         _ => (start, start),
     };
-    loader.mark_missing(&gaps);
+    loader.set_missing(gaps.clone());
     loader.set_extent(first, last);
     let mut s = scan.lock();
     s.done = true;
     s.count = frames.len();
     s.first = first;
     s.last = last;
-    s.gaps = Arc::new(gaps);
+    s.gaps = gaps;
+    s.single = single;
     s.error = result.err().map(|e| e.to_string());
     s.elapsed = opened_at.elapsed();
     drop(s);

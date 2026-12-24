@@ -148,7 +148,7 @@ fn main() {
         }
         let target_last = (start + frames).min(scan.last);
         let ready = (start..=target_last).filter(|f| matches!(loader.get(*f), FrameState::Ready(_))).count() as i64;
-        let wanted = (start..=target_last).filter(|f| !scan.gaps.contains(f)).count() as i64;
+        let wanted = (start..=target_last).filter(|f| !scan.gaps.contains(*f)).count() as i64;
         if let Some(f) = first
             && scanned.is_some()
             && ready >= wanted

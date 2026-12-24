@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
-use lantern_core::RawImage;
+use lantern_core::{Gaps, RawImage};
 
 pub mod schedule;
 
@@ -106,11 +106,13 @@ struct State {
     bytes: usize,
     budget: usize,
     in_flight: HashSet<i64>,
+    /// Frames a read found missing, and those the folder's listing says are ([`Loader::set_missing`]).
     missing: HashSet<i64>,
-    /// Frame numbers playback skips (sorted, no duplicates; empty = it shows every frame). The read
+    listed_missing: Arc<Gaps>,
+    /// Frame numbers playback skips (empty = it shows every frame). The read
     /// window and the eviction order then count only the frames that are there, so a long gap does
     /// not use up the window.
-    gaps: Arc<Vec<i64>>,
+    gaps: Arc<Gaps>,
     failed: HashMap<i64, String>,
     /// Loaded but not kept (cache full of more important frames); retried after the playhead moves.
     skipped: HashSet<i64>,
@@ -136,6 +138,15 @@ impl State {
         lantern_core::Dense { first: self.extent.0, gaps: &self.gaps }
     }
 
+    fn is_missing(&self, frame: i64) -> bool {
+        self.missing.contains(&frame) || self.listed_missing.contains(frame)
+    }
+
+    /// Nothing more to wait for: cached, missing or failed.
+    fn settled(&self, frame: i64) -> bool {
+        self.cached.contains_key(&frame) || self.failed.contains_key(&frame) || self.is_missing(frame)
+    }
+
     fn score(&self, frame: i64) -> i64 {
         if self.gaps.is_empty() {
             return schedule::distance_score(frame, self.playhead, self.direction);
@@ -155,8 +166,7 @@ impl State {
 
     /// Is the playhead frame resolved (cached, or known not to exist)?
     fn playhead_settled(&self) -> bool {
-        let p = self.playhead;
-        self.cached.contains_key(&p) || self.missing.contains(&p) || self.failed.contains_key(&p)
+        self.settled(self.playhead)
     }
 
     /// Frames ahead and behind that fit in the budget (ignoring whether the playhead is settled).
@@ -215,11 +225,7 @@ impl State {
     fn next_job(&self) -> Option<i64> {
         let (ahead, behind) = self.window();
         let wanted = |f: &i64| {
-            !self.cached.contains_key(f)
-                && !self.in_flight.contains(f)
-                && !self.missing.contains(f)
-                && !self.failed.contains_key(f)
-                && !self.skipped.contains(f)
+            !self.settled(*f) && !self.in_flight.contains(f) && !self.skipped.contains(f)
         };
         if self.gaps.is_empty() {
             return schedule::order(self.playhead, self.direction, self.extent, ahead, behind, self.stride).find(wanted);
@@ -292,7 +298,8 @@ impl Loader {
                 in_flight: HashSet::new(),
                 missing: HashSet::new(),
                 stale: HashSet::new(),
-                gaps: Arc::new(Vec::new()),
+                gaps: Arc::new(Gaps::new()),
+                listed_missing: Arc::new(Gaps::new()),
                 failed: HashMap::new(),
                 skipped: HashSet::new(),
                 avg_frame_bytes: None,
@@ -340,6 +347,7 @@ impl Loader {
         s.bytes = 0;
         s.in_flight.clear();
         s.missing.clear();
+        s.listed_missing = Arc::default();
         s.failed.clear();
         s.skipped.clear();
         s.stale.clear();
@@ -395,7 +403,7 @@ impl Loader {
         let mut n = 0;
         let mut f = from;
         while n < limit && (f - last) * dir <= 0 {
-            if !(s.cached.contains_key(&f) || s.missing.contains(&f) || s.failed.contains_key(&f)) {
+            if !s.settled(f) {
                 break;
             }
             n += 1;
@@ -411,21 +419,23 @@ impl Loader {
         let dir = if direction < 0 { -1 } else { 1 };
         let (mut n, mut f) = (0, from);
         while n < limit && (f - last) * dir <= 0 {
-            if s.gaps.binary_search(&f).is_err() {
-                if !(s.cached.contains_key(&f) || s.missing.contains(&f) || s.failed.contains_key(&f)) {
-                    break;
-                }
-                n += 1;
+            if let Some((a, b)) = s.gaps.run_at(f) {
+                f = if dir > 0 { b + 1 } else { a - 1 };
+                continue;
             }
+            if !s.settled(f) {
+                break;
+            }
+            n += 1;
             f += dir;
         }
         n
     }
 
-    /// Frame numbers playback skips (sorted, no duplicates; empty: none). The read-ahead window then
+    /// Frame numbers playback skips (empty: none). The read-ahead window then
     /// counts only the frames that are there. Called every UI frame: a list that is the same `Arc`
     /// as before changes nothing.
-    pub fn set_skip(&self, gaps: Arc<Vec<i64>>) {
+    pub fn set_skip(&self, gaps: Arc<Gaps>) {
         let mut s = self.shared.state.lock();
         if Arc::ptr_eq(&s.gaps, &gaps) {
             return;
@@ -444,14 +454,16 @@ impl Loader {
         self.shared.work.notify_all();
     }
 
-    /// Frames known not to exist (gaps found by the directory scan).
-    pub fn mark_missing(&self, frames: &[i64]) {
-        self.shared.state.lock().missing.extend(frames.iter().copied());
+    /// Frames known not to exist: the gaps in the folder's listing (replaces those given before).
+    pub fn set_missing(&self, gaps: Arc<Gaps>) {
+        self.shared.state.lock().listed_missing = gaps;
+        self.shared.work.notify_all();
     }
 
     /// Forget what is known about `frames`: their files appeared, changed or went (a scanner
     /// writing or rescanning). Cached images are dropped, "missing" and "failed" cleared, and
-    /// reads in flight are not kept; frames in the window are then read again. The old image
+    /// reads in flight are not kept; frames in the window are then read again (unless the listing's
+    /// gaps, to be updated first with [`set_missing`](Self::set_missing), hold them). The old image
     /// stays on screen until the new one is in (the UI holds its own reference).
     pub fn refresh(&self, frames: &[i64]) {
         let mut s = self.shared.state.lock();
@@ -503,7 +515,7 @@ impl Loader {
             FrameState::Ready(img.clone())
         } else if s.in_flight.contains(&frame) {
             FrameState::Loading
-        } else if s.missing.contains(&frame) {
+        } else if s.is_missing(frame) {
             FrameState::Missing
         } else if let Some(e) = s.failed.get(&frame) {
             FrameState::Failed(e.clone())
@@ -513,9 +525,9 @@ impl Loader {
     }
 
     /// Cached and missing frame numbers (for the timeline).
-    pub fn cached_frames(&self) -> (Vec<i64>, Vec<i64>) {
+    pub fn cached_frames(&self) -> (Vec<i64>, Gaps) {
         let s = self.shared.state.lock();
-        (s.cached.keys().copied().collect(), s.missing.iter().copied().collect())
+        (s.cached.keys().copied().collect(), s.listed_missing.with(s.missing.iter().map(|f| (*f, *f))))
     }
 
     /// Frames that are there but could not be read.
@@ -578,7 +590,7 @@ fn worker(shared: Arc<Shared>) {
                     let claimed: HashSet<i64> = (run.0..=run.1)
                         .filter(|x| {
                             *x == f
-                                || !(s.cached.contains_key(x) || s.in_flight.contains(x) || s.missing.contains(x) || s.failed.contains_key(x))
+                                || !(s.settled(*x) || s.in_flight.contains(x))
                         })
                         .collect();
                     s.in_flight.extend(claimed.iter().copied());
@@ -1003,10 +1015,10 @@ mod tests {
         // frames that are there: 901 and on are read, nothing inside the gap.
         let src = fake(0);
         let loader = Loader::new(LoaderConfig { threads: 2, budget_bytes: 20_000 });
-        let gaps: Arc<Vec<i64>> = Arc::new((50..=900).collect());
+        let gaps = Arc::new(Gaps::from_runs(vec![(50, 900)]));
         loader.set_skip(gaps.clone());
         loader.set_source(src.clone(), 49);
-        loader.mark_missing(&gaps);
+        loader.set_missing(gaps);
         loader.set_extent(0, 999);
         wait_for(|| matches!(loader.get(49), FrameState::Ready(_)));
         loader.set_playhead(49, 1);

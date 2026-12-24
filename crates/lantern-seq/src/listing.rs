@@ -76,6 +76,9 @@ pub struct Grouper {
     folders: Vec<Entry>,
     others: Vec<Entry>,
     groups: HashMap<(String, String), Group>,
+    /// The single files of each group that may turn out to be separate pictures
+    /// ([`crate::separate_pictures`]); dropped when it has too many.
+    members: HashMap<(String, String), Vec<Group>>,
     listed: usize,
     changed: bool,
 }
@@ -107,18 +110,32 @@ impl Grouper {
             let w = p.padding();
             (p.prefix, p.suffix, w)
         });
-        let g = self.groups.entry(key).or_insert_with(|| Group {
+        let alone = Group {
             prefix,
             suffix,
             padding,
             first_name: name.to_string(),
             first: frame,
             last: frame,
-            count: 0,
-            bytes: 0,
-            modified: None,
+            count: 1,
+            bytes: e.size,
+            modified: e.modified,
             single,
-        });
+        };
+        let Some(g) = self.groups.get_mut(&key) else {
+            if !single {
+                self.members.insert(key.clone(), vec![alone.clone()]);
+            }
+            self.groups.insert(key, alone);
+            return;
+        };
+        if let Some(m) = self.members.get_mut(&key) {
+            if m.len() < crate::MAX_SEPARATE {
+                m.push(alone);
+            } else {
+                self.members.remove(&key);
+            }
+        }
         g.count += 1;
         g.bytes += e.size;
         g.modified = g.modified.max(e.modified);
@@ -147,7 +164,13 @@ impl Grouper {
         folders.sort_by_cached_key(|e| key(&e.name));
         let mut others = self.others.clone();
         others.sort_by_cached_key(|e| key(&e.name));
-        let mut groups: Vec<Group> = self.groups.values().cloned().collect();
+        let mut groups: Vec<Group> = Vec::with_capacity(self.groups.len());
+        for (k, g) in &self.groups {
+            match self.members.get(k) {
+                Some(m) if crate::separate_pictures(g.count, g.first, g.last) => groups.extend(m.iter().cloned()),
+                _ => groups.push(g.clone()),
+            }
+        }
         groups.sort_by_cached_key(|g| key(&g.first_name));
         Listing { folders, groups, others, listed: self.listed }
     }
@@ -214,6 +237,23 @@ mod tests {
         let title = &l.groups[1];
         assert!(title.single);
         assert_eq!(title.label(), "title.dpx");
+    }
+
+    #[test]
+    fn pictures_named_by_time_are_listed_one_by_one() {
+        let mut g = Grouper::default();
+        for t in ["093012345", "153012345", "153013001"] {
+            g.add(&format!("PXL_20231224_{t}.jpg"), &file(7), true);
+        }
+        let l = g.snapshot();
+        assert_eq!(l.groups.iter().map(Group::label).collect::<Vec<_>>(), ["PXL_20231224_093012345.jpg", "PXL_20231224_153012345.jpg", "PXL_20231224_153013001.jpg"]);
+        assert!(l.groups.iter().all(|g| (g.count, g.bytes, g.missing()) == (1, 7, 0)));
+        // Too many files to be anything but a sequence: the single ones are let go.
+        for f in 0..=crate::MAX_SEPARATE {
+            g.add(&format!("a_{f}.dpx"), &file(1), true);
+        }
+        assert_eq!(g.members.len(), 1);
+        assert_eq!(g.snapshot().groups.len(), 4);
     }
 
     #[test]

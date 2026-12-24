@@ -236,14 +236,17 @@ pub fn scan_sizes(pattern: &SeqPattern, mut on_entry: impl FnMut(i64, u64) -> bo
     })
 }
 
-/// Missing frame numbers within `first..=last` of a sorted, deduplicated frame list.
-pub fn gaps(sorted: &[i64]) -> Vec<i64> {
-    let mut out = Vec::new();
-    for w in sorted.windows(2) {
-        out.extend(w[0] + 1..w[1]);
-    }
-    out
+/// Are these files with numbers in their names separate pictures rather than frames of one
+/// sequence? True when the numbers are so far apart that they cannot count frames: a date and time
+/// (`PXL_20231224_153012345.jpg`), a serial number. A sequence with a few frames left of a long
+/// one, or every hundredth, is still a sequence. `count` files numbered from `first` to `last`.
+pub fn separate_pictures(count: usize, first: i64, last: i64) -> bool {
+    let span = last.saturating_sub(first);
+    (2..=MAX_SEPARATE).contains(&count) && span >= 1_000_000 && span / count as i64 >= 1000
 }
+
+/// More files than this are always one sequence.
+const MAX_SEPARATE: usize = 4096;
 
 #[cfg(test)]
 mod tests {
@@ -313,9 +316,15 @@ mod tests {
     }
 
     #[test]
-    fn gap_detection() {
-        assert_eq!(gaps(&[1, 2, 5, 6, 8]), vec![3, 4, 7]);
-        assert!(gaps(&[3]).is_empty());
+    fn numbers_that_do_not_count_frames() {
+        // Times of day with milliseconds, on one day.
+        assert!(separate_pictures(2, 93_012_345, 153_012_345));
+        assert!(separate_pictures(400, 63_012_345, 233_012_345));
+        // A long scan, two frames of it, every hundredth frame, and two ends of a 7-digit reel.
+        assert!(!separate_pictures(200_000, 86_400, 286_399));
+        assert!(!separate_pictures(2, 86_400, 286_399));
+        assert!(!separate_pictures(20_000, 0, 2_000_000));
+        assert!(!separate_pictures(1, 153_012_345, 153_012_345));
     }
 
     #[test]

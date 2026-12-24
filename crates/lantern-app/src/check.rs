@@ -41,7 +41,7 @@ pub struct Check {
 }
 
 fn key_of(s: &Session) -> Option<String> {
-    let p = s.pattern.as_ref().filter(|_| !s.is_movie())?;
+    let p = s.pattern.as_ref().filter(|_| s.is_sequence())?;
     Some(format!("{}|{}|{}", p.dir.display(), p.prefix, p.suffix))
 }
 
@@ -165,7 +165,7 @@ impl Check {
 
     /// Start a check of the open sequence (does nothing for a movie).
     pub fn start(&mut self, session: &Session, level: Level, ctx: &egui::Context) {
-        let Some(pattern) = session.pattern.clone().filter(|_| !session.is_movie()) else {
+        let Some(pattern) = session.pattern.clone().filter(|_| session.is_sequence()) else {
             self.status = Some("The check runs on image sequences".into());
             return;
         };
