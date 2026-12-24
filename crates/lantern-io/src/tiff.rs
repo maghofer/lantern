@@ -27,6 +27,15 @@ fn err(e: TiffError) -> IoError {
     }
 }
 
+/// What a file of `file_len` bytes can need: its tags are no larger than itself.
+fn limits(file_len: usize) -> Limits {
+    let mut l = Limits::unlimited();
+    l.ifd_value_size = file_len;
+    l.decoding_buffer_size = crate::MAX_PIXEL_BYTES as usize;
+    l.intermediate_buffer_size = crate::MAX_PIXEL_BYTES as usize;
+    l
+}
+
 /// What the tags say, before any pixel is read.
 struct Shape {
     width: u32,
@@ -46,11 +55,12 @@ struct Shape {
 pub fn decode(file: FileBytes) -> Result<(RawImage, Option<FileBytes>), IoError> {
     let bytes = file.bytes();
     let file_len = bytes.len();
-    let mut d = Decoder::new(Cursor::new(bytes)).map_err(err)?.with_limits(Limits::unlimited());
+    let mut d = Decoder::new(Cursor::new(bytes)).map_err(err)?.with_limits(limits(file_len));
     let s = shape(&mut d)?;
     let md = metadata(&mut d, &s);
     let transfer = if s.sample == SampleType::UInt { Transfer::Unknown } else { Transfer::Linear };
     let bps = s.bits as u32 / 8;
+    let total = crate::pixel_bytes(s.width as u64, s.height as u64, (s.channels.count() * bps) as u64)?;
     let stride = s.width * s.channels.count() * bps;
 
     // Zero-copy: uncompressed, chunky, strips one after another.
@@ -91,7 +101,7 @@ pub fn decode(file: FileBytes) -> Result<(RawImage, Option<FileBytes>), IoError>
     if !layout.is_supported() {
         return Err(IoError::Unsupported(format!("TIFF {}", layout.describe())));
     }
-    let mut pixels = vec![0u8; if s.planar { plane * s.channels.count() as usize } else { stride as usize * s.height as usize }];
+    let mut pixels = crate::zeroed(total)?;
     if s.planar {
         d.read_image_bytes(&mut pixels).map_err(err)?;
     } else {
@@ -105,10 +115,13 @@ pub fn decode(file: FileBytes) -> Result<(RawImage, Option<FileBytes>), IoError>
 /// or one row of tiles; each thread has its own decoder over the same file bytes.
 fn read_chunky(bytes: &[u8], d: &mut Decoder<Cursor<&[u8]>>, out: &mut [u8], s: &Shape, stride: usize) -> Result<(), IoError> {
     let (cw, ch) = d.chunk_dimensions();
+    if cw == 0 || ch == 0 {
+        return Err(IoError::Unsupported("TIFF with empty tiles or strips".into()));
+    }
     let across = if s.tiled { s.width.div_ceil(cw) } else { 1 };
     let bands = s.height.div_ceil(ch);
     let chunks = if s.tiled { d.tile_count() } else { d.strip_count() }.map_err(err)?;
-    if cw == 0 || ch == 0 || chunks < across * bands {
+    if (chunks as u64) < across as u64 * bands as u64 {
         return Err(IoError::Unsupported(format!("TIFF has {chunks} chunks for {across} x {bands}")));
     }
     let pixel = stride / s.width as usize;
@@ -146,12 +159,12 @@ fn read_chunky(bytes: &[u8], d: &mut Decoder<Cursor<&[u8]>>, out: &mut [u8], s: 
             .chunks_mut(per)
             .map(|group| {
                 scope.spawn(|| {
-                    let mut d = Decoder::new(Cursor::new(bytes)).map_err(err)?.with_limits(Limits::unlimited());
+                    let mut d = Decoder::new(Cursor::new(bytes)).map_err(err)?.with_limits(limits(bytes.len()));
                     decode_bands(&mut d, group)
                 })
             })
             .collect();
-        handles.into_iter().try_for_each(|h| h.join().expect("TIFF decode thread"))
+        handles.into_iter().try_for_each(crate::joined)
     })
 }
 
@@ -216,10 +229,10 @@ fn contiguous_strips(d: &mut Decoder<Cursor<&[u8]>>, need: u64) -> Result<Option
         if *o != end {
             return Ok(None);
         }
-        end += c;
+        end = end.saturating_add(*c);
     }
     let file_len = d.inner().get_ref().len() as u64;
-    let enough = end - offsets[0] >= need && offsets[0] + need <= file_len;
+    let enough = end - offsets[0] >= need && offsets[0].saturating_add(need) <= file_len;
     Ok(enough.then_some(offsets[0] as usize))
 }
 

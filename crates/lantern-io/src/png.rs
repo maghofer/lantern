@@ -35,7 +35,10 @@ pub fn decode(bytes: &[u8]) -> Result<RawImage, IoError> {
         d => return Err(IoError::Unsupported(format!("PNG {d:?} bits after expansion"))),
     };
     let size = r.output_buffer_size().ok_or_else(|| IoError::Unsupported("PNG too large".into()))?;
-    let mut pixels = vec![0u8; size];
+    if size as u64 > crate::MAX_PIXEL_BYTES {
+        return Err(IoError::Unsupported("PNG too large".into()));
+    }
+    let mut pixels = crate::zeroed(size)?;
     let out = r.next_frame(&mut pixels).map_err(err)?;
     pixels.truncate(out.buffer_size());
     let layout = PixelLayout::interleaved(out.width, out.height, channels, bits, Packing::Packed, true, out.line_size as u32);

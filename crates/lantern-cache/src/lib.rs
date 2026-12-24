@@ -15,6 +15,7 @@
 //! The UI thread only calls cheap, briefly locking methods (`get`, `set_playhead`, `stats`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -569,6 +570,10 @@ impl Drop for Loader {
     }
 }
 
+fn panic_text(p: &(dyn std::any::Any + Send)) -> &str {
+    p.downcast_ref::<String>().map(String::as_str).or_else(|| p.downcast_ref::<&str>().copied()).unwrap_or("no reason given")
+}
+
 fn worker(shared: Arc<Shared>) {
     loop {
         // Wait for work. A source whose frames come in runs (long-GOP movies) gets the whole run
@@ -653,7 +658,9 @@ fn worker(shared: Arc<Shared>) {
                 cb();
             }
         };
-        let result = source.load_run(frame, run, &cancelled, &mut deliver);
+        // A decoder that panics (on a damaged file, say) fails this frame; the thread goes on.
+        let result = catch_unwind(AssertUnwindSafe(|| source.load_run(frame, run, &cancelled, &mut deliver)))
+            .unwrap_or_else(|p| Err(LoadError::Failed(format!("the decoder failed on it; the file may be damaged ({})", panic_text(&*p)))));
 
         let mut s = shared.state.lock();
         if s.epoch != epoch {
@@ -999,6 +1006,23 @@ mod tests {
         wait_for(|| loader.stats().in_flight > 1);
         assert!(matches!(loader.get(700), FrameState::Loading), "700 still loading while others are read");
         wait_for(|| matches!(loader.get(701), FrameState::Ready(_)) && matches!(loader.get(700), FrameState::Ready(_)));
+    }
+
+    #[test]
+    fn a_panic_in_a_decoder_fails_the_frame_not_the_thread() {
+        struct Panics(Arc<Fake>);
+        impl FrameSource for Panics {
+            fn load(&self, frame: i64, cancelled: &dyn Fn() -> bool) -> Result<Arc<RawImage>, LoadError> {
+                assert!(!(10..20).contains(&frame), "bad table");
+                self.0.load(frame, cancelled)
+            }
+        }
+        // Ten such frames and two threads: all the others are still read.
+        let loader = Loader::new(LoaderConfig { threads: 2, budget_bytes: 1_000_000 });
+        loader.set_source(Arc::new(Panics(fake(0))), 5);
+        loader.set_extent(0, 40);
+        wait_for(|| (0..=40).all(|f| matches!(loader.get(f), FrameState::Ready(_)) != (10..20).contains(&f)) && loader.failed_frames().len() == 10);
+        assert!(matches!(loader.get(10), FrameState::Failed(e) if e.contains("bad table")));
     }
 
     #[test]

@@ -21,7 +21,10 @@ pub fn decode(bytes: &[u8]) -> Result<RawImage, IoError> {
     let (w, h) = d.dimensions();
     let channels = if d.has_alpha() { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
     let size = d.output_buffer_size().ok_or_else(|| IoError::Unsupported("WebP too large".into()))?;
-    let mut pixels = vec![0u8; size];
+    if size as u64 > crate::MAX_PIXEL_BYTES {
+        return Err(IoError::Unsupported("WebP too large".into()));
+    }
+    let mut pixels = crate::zeroed(size)?;
     d.read_image(&mut pixels).map_err(err)?;
 
     let mut md = Metadata::default();

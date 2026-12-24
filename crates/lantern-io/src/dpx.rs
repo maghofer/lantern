@@ -154,7 +154,8 @@ pub fn decode_at(mut bytes: Vec<u8>, start: usize) -> Result<RawImage, IoError> 
         2 => Packing::FilledB,
         _ => Packing::Packed,
     };
-    let stride = PixelLayout::natural_stride(width, channels, bit_depth, packing) + eol_padding;
+    crate::pixel_bytes(width as u64, height as u64, 1)?;
+    let stride = PixelLayout::natural_stride(width, channels, bit_depth, packing).saturating_add(eol_padding);
     let layout = PixelLayout::interleaved(width, height, channels, bit_depth, packing, be, stride);
     if !layout.is_supported() {
         return Err(IoError::Unsupported(format!("{bit_depth}-bit, packing {packing_raw}")));
@@ -162,7 +163,7 @@ pub fn decode_at(mut bytes: Vec<u8>, start: usize) -> Result<RawImage, IoError> 
 
     // Prefer the element's own offset, fall back to the file header's.
     let data_offset = h.u32(e + 28).filter(|&o| o != 0).or(h.u32(4)).unwrap_or(HEADER_SIZE as u32) as usize;
-    let need = data_offset + layout.data_len();
+    let need = data_offset.saturating_add(layout.data_len());
     if file_len < need {
         return Err(IoError::Truncated { need, have: file_len });
     }

@@ -139,11 +139,15 @@ pub fn decode(b: &[u8]) -> Result<RawImage, IoError> {
         return Err(err("uncompressed files are not supported yet"));
     }
     let sizes = e.tile_sizes.ok_or_else(|| err("tile sizes missing"))?;
-    if sizes.iter().sum::<u64>() != data.len() as u64 {
+    if sizes.iter().try_fold(0u64, |sum, s| sum.checked_add(*s)) != Some(data.len() as u64) {
         return Err(err("tile sizes do not add up to the picture data"));
     }
     if w == 0 || h == 0 || !w.is_multiple_of(8) || !h.is_multiple_of(2) || w > 1 << 16 || h > 1 << 16 {
         return Err(err(format!("unexpected size {w} x {h}")));
+    }
+    // Every sample takes at least one bit: a wrong size is noticed before memory is taken for it.
+    if u64::from(w) * u64::from(h) / 8 > data.len() as u64 {
+        return Err(err(format!("too little data for {w} x {h}")));
     }
     let mut tiles = Vec::with_capacity(4);
     let mut at = 0usize;
@@ -205,7 +209,7 @@ pub fn decode(b: &[u8]) -> Result<RawImage, IoError> {
         std::thread::scope(|scope| {
             let decode_tile = &decode_tile;
             let handles: Vec<_> = (0..4).map(|t| scope.spawn(move || decode_tile(t))).collect();
-            handles.into_iter().try_for_each(|h| h.join().expect("CRI tile thread"))
+            handles.into_iter().try_for_each(crate::joined)
         })?;
     }
 
@@ -276,7 +280,7 @@ fn describe_value(v: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ljpeg::tests::encode;
 
@@ -319,6 +323,11 @@ mod tests {
         entry(&mut f, 103, &tiles.concat());
         f.extend_from_slice(&[0; 64]);
         f
+    }
+
+    pub(crate) fn sample() -> Vec<u8> {
+        let img: Vec<u16> = (0..16 * 6).map(|i| (i * 37 % 4096) as u16).collect();
+        make_cri(&img, 16, 6, 91, false, false)
     }
 
     #[test]

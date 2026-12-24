@@ -231,6 +231,39 @@ fn other_format(b: &[u8]) -> Option<(&'static str, &'static [&'static str])> {
     })
 }
 
+/// Widest and highest picture read, and the most bytes its pixels may take (offsets into them are
+/// 32-bit). A damaged header can claim any size.
+const MAX_SIDE: u64 = 1 << 16;
+const MAX_PIXEL_BYTES: u64 = u32::MAX as u64;
+
+/// How many bytes a picture of this size takes, if that is a size a picture can have.
+pub(crate) fn pixel_bytes(w: u64, h: u64, bytes_per_pixel: u64) -> Result<usize, IoError> {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w * h * bytes_per_pixel > MAX_PIXEL_BYTES {
+        return Err(IoError::Unsupported(format!("the header says {w} x {h} pixels")));
+    }
+    Ok((w * h * bytes_per_pixel) as usize)
+}
+
+/// `len` zero bytes, or an error when there is not enough memory (`vec!` would end the program).
+pub(crate) fn zeroed(len: usize) -> Result<Vec<u8>, IoError> {
+    let no_room = || IoError::Unsupported(format!("not enough memory for a picture of {} MB", len >> 20));
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<u8>(len).map_err(|_| no_room())?;
+    // SAFETY: `layout` has a size above zero; the vector gets the same allocation, length and
+    // capacity, all of it initialised.
+    unsafe {
+        let p = std::alloc::alloc_zeroed(layout);
+        if p.is_null() { Err(no_room()) } else { Ok(Vec::from_raw_parts(p, len, len)) }
+    }
+}
+
+/// The result of a decode thread; one that panicked is a file that cannot be decoded.
+pub(crate) fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, Result<T, IoError>>) -> Result<T, IoError> {
+    thread.join().unwrap_or_else(|_| Err(IoError::Unsupported("the decoder failed on it; the file may be damaged".into())))
+}
+
 /// Pad so `data()` is a multiple of 4 bytes and covers at least `need` bytes after `offset`.
 pub(crate) fn pad_for_gpu(bytes: &mut Vec<u8>, offset: usize, need: usize) {
     let len = (bytes.len() - offset).max(need).next_multiple_of(4);
@@ -240,6 +273,61 @@ pub(crate) fn pad_for_gpu(bytes: &mut Vec<u8>, offset: usize, need: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files with bytes changed at random, mostly in the header, cut off or not: an error or some
+    /// picture, but no panic and no huge allocation.
+    #[test]
+    fn damaged_files_do_not_panic() {
+        use lantern_core::{ChannelLayout, Packing, PixelLayout};
+        let layout = PixelLayout::interleaved(16, 8, ChannelLayout::Rgb, 10, Packing::FilledA, true, PixelLayout::natural_stride(16, ChannelLayout::Rgb, 10, Packing::FilledA));
+        let opts = dpx::WriteOptions { layout, timecode: None, frame_rate: None, keycode: None, creator: "test" };
+        let samples = [
+            ("dpx", dpx::write(&opts, |_, _, _| 0)),
+            ("tiff", tiff::tests::write_rgb16(37, 11, false).0),
+            ("tiff deflate", tiff::tests::write_rgb16(37, 11, true).0),
+            ("exr", exr::tests::sample()),
+            ("cri", cri::tests::sample()),
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as usize % n
+        };
+        for (name, good) in &samples {
+            assert!(decode(Path::new(name), FileBytes::from_vec(good.clone())).is_ok(), "{name}");
+            for _ in 0..DAMAGED_ROUNDS {
+                let mut bad = good.clone();
+                let changes: Vec<(usize, u8)> = (0..1 + random(4))
+                    .map(|_| {
+                        let at = if random(4) == 0 { random(bad.len()) } else { random(bad.len().min(900)) };
+                        (at, [0, 1, 0x7f, 0x80, 0xff, random(256) as u8][random(6)])
+                    })
+                    .collect();
+                for &(at, v) in &changes {
+                    bad[at] = v;
+                }
+                let cut = if random(8) == 0 { random(bad.len()) } else { bad.len() };
+                bad.truncate(cut);
+                let r = std::panic::catch_unwind(|| decode(Path::new(name), FileBytes::from_vec(bad)).map(|img| img.byte_size()));
+                assert!(r.is_ok(), "{name}: cut to {cut}, changed {changes:?}");
+            }
+        }
+    }
+
+    const DAMAGED_ROUNDS: usize = 3000;
+
+    #[test]
+    fn sizes_no_picture_has_are_refused() {
+        assert_eq!(pixel_bytes(4096, 3112, 6).unwrap(), 4096 * 3112 * 6);
+        for (w, h, b) in [(0, 10, 3), (1 << 20, 1, 3), (1, 1 << 31, 3), (65_536, 65_536, 2)] {
+            assert!(pixel_bytes(w, h, b).is_err(), "{w} x {h}");
+        }
+        assert_eq!(zeroed(3).unwrap(), [0; 3]);
+        assert!(zeroed(0).unwrap().is_empty());
+        assert!(zeroed(1 << 60).is_err());
+    }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("lantern-io-{name}-{}", std::process::id()));

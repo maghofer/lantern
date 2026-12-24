@@ -98,7 +98,7 @@ pub fn decode(bytes: &[u8]) -> Result<RawImage, IoError> {
     let data = header.data_window();
     let (dw, dh) = (data.size.x(), data.size.y());
     let stride = dw * n * bytes_per;
-    let mut out = vec![0u8; stride * dh];
+    let mut out = crate::zeroed(crate::pixel_bytes(dw as u64, dh as u64, (n * bytes_per) as u64)?)?;
     let band_rows = match header.blocks {
         BlockDescription::ScanLines => header.compression.scan_lines_per_block(),
         BlockDescription::Tiles(t) => t.tile_size.y(),
@@ -171,7 +171,7 @@ pub fn decode(bytes: &[u8]) -> Result<RawImage, IoError> {
                 scope.spawn(move || decode_bands(group, g * per))
             })
             .collect();
-        handles.into_iter().try_for_each(|h| h.join().expect("EXR decode thread"))
+        handles.into_iter().try_for_each(crate::joined)
     })?;
 
     // The display window is the image; place the data window in it (usually they are equal).
@@ -184,7 +184,7 @@ pub fn decode(bytes: &[u8]) -> Result<RawImage, IoError> {
         (out, stride)
     } else {
         let dstride = w * n * bytes_per;
-        let mut shown = vec![0u8; dstride * h];
+        let mut shown = crate::zeroed(crate::pixel_bytes(w as u64, h as u64, (n * bytes_per) as u64)?)?;
         let dx = data.position.x() as i64 - display.position.x() as i64;
         let dy = data.position.y() as i64 - display.position.y() as i64;
         let (x0, x1) = (dx.max(0), (dx + dw as i64).min(w as i64));
@@ -280,7 +280,7 @@ fn metadata(meta: &MetaData, h: &Header, names: &[String], (pick, prefix): (&[us
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use exr::meta::attribute::TimeCode;
     use exr::prelude::*;
@@ -304,6 +304,10 @@ mod tests {
         let mut img = Image::from_layer(layer);
         img.attributes.time_code = Some(TimeCode { hours: 1, minutes: 2, seconds: 3, frame: 4, ..TimeCode::default() });
         (write(&img), val)
+    }
+
+    pub(crate) fn sample() -> Vec<u8> {
+        rgba_half(37, 21, Compression::ZIP16, Blocks::ScanLines).0
     }
 
     #[test]

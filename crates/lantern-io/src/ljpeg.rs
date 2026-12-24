@@ -43,6 +43,9 @@ impl Huffman {
                 if k >= values.len() {
                     return Err(err("Huffman table is short"));
                 }
+                if code >> len != 0 {
+                    return Err(err("Huffman table has more codes than fit"));
+                }
                 if len as u32 <= FAST_BITS {
                     let shift = FAST_BITS - len as u32;
                     let base = (code as usize) << shift;
@@ -222,6 +225,9 @@ fn parse(b: &[u8]) -> Result<Parsed<'_>, IoError> {
                 if !(1..=7).contains(&predictor) {
                     return Err(err(format!("predictor {predictor}")));
                 }
+                if point_transform >= precision {
+                    return Err(err(format!("point transform {point_transform} at {precision} bits")));
+                }
                 if !(2..=16).contains(&precision) || width == 0 || height == 0 {
                     return Err(err(format!("{width} x {height}, {precision} bits")));
                 }
@@ -388,6 +394,19 @@ pub(crate) mod tests {
         out.extend_from_slice(&data);
         out.extend_from_slice(&[0xff, 0xd9]);
         out
+    }
+
+    #[test]
+    fn a_huffman_table_with_too_many_codes_is_refused() {
+        // Three codes of one bit: there are only two.
+        let mut counts = [0u8; 16];
+        counts[0] = 3;
+        assert!(Huffman::new(&counts, &[0, 1, 2]).is_err());
+        counts[0] = 2;
+        assert!(Huffman::new(&counts, &[0, 1]).is_ok());
+        // ... and further down: after two one-bit codes nothing longer fits.
+        counts[11] = 1;
+        assert!(Huffman::new(&counts, &[0, 1, 2]).is_err());
     }
 
     #[test]
