@@ -1228,7 +1228,7 @@ impl LanternApp {
         }
         let info = s.scan_info();
         if info.done && info.error.is_none() && info.count > 0 {
-            self.playlist.observe_a(info.first, info.last, info.count, shown.image.info.frame_rate);
+            self.playlist.observe_a(info.first, info.last, info.count, &s.path_for(info.first), shown.image.info.frame_rate);
         }
     }
 

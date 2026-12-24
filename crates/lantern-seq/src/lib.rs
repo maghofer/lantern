@@ -7,6 +7,8 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod enumerate;
 mod listing;
@@ -18,12 +20,30 @@ pub use watch::{Changes, DirChange, DirWatch, stat_fresh};
 
 /// `dir/prefix####suffix`, for example `D:/scans/reel1.0010234.dpx` gives prefix `reel1.`,
 /// padding 7 and suffix `.dpx`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// How many digits the numbers are padded to is certain only when the opened name has a leading
+/// zero. `frame_500` may belong to `frame_001`... or to `frame_1`..., so there the padding is
+/// learnt from the names seen by [`SeqPattern::match_name`] (the folder listing); clones share it.
+#[derive(Clone, Debug)]
 pub struct SeqPattern {
     pub dir: PathBuf,
     pub prefix: String,
     pub suffix: String,
-    pub padding: usize,
+    /// Digits in the opened name.
+    digits: usize,
+    /// The padding as far as known, with [`CERTAIN`] added once a leading zero has shown it.
+    width: Arc<AtomicUsize>,
+}
+
+const CERTAIN: usize = 1 << 16;
+
+/// Does a leading zero show how wide this number is padded?
+fn zero_padded(digits: &str) -> bool {
+    digits.len() > 1 && digits.starts_with('0')
+}
+
+fn digits_of(frame: i64) -> usize {
+    frame.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1
 }
 
 impl SeqPattern {
@@ -52,14 +72,31 @@ impl SeqPattern {
                 dir,
                 prefix: name[..start].to_string(),
                 suffix: name[end..].to_string(),
-                padding: digits.len(),
+                digits: digits.len(),
+                width: Arc::new(AtomicUsize::new(digits.len() + if zero_padded(digits) { CERTAIN } else { 0 })),
             },
             frame,
         ))
     }
 
+    /// Digits the frame numbers are padded to, as far as known (1: not padded).
+    pub fn padding(&self) -> usize {
+        self.width.load(Ordering::Relaxed) & !CERTAIN
+    }
+
+    /// Is the padding certain without having seen the folder?
+    pub fn padding_certain(&self) -> bool {
+        self.width.load(Ordering::Relaxed) & CERTAIN != 0
+    }
+
     pub fn file_name(&self, frame: i64) -> String {
-        format!("{}{:0width$}{}", self.prefix, frame, self.suffix, width = self.padding)
+        format!("{}{:0width$}{}", self.prefix, frame, self.suffix, width = self.padding())
+    }
+
+    /// The other name `frame` may have while the padding is not certain: the plain number. For
+    /// reading frames around the opened one before the folder is listed.
+    pub fn unpadded_path(&self, frame: i64) -> Option<PathBuf> {
+        (!self.padding_certain() && digits_of(frame) < self.padding()).then(|| self.dir.join(format!("{}{frame}{}", self.prefix, self.suffix)))
     }
 
     pub fn path_for(&self, frame: i64) -> PathBuf {
@@ -84,12 +121,35 @@ impl SeqPattern {
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        // Accept the exact padding, or longer numbers that outgrew it (frame 10000 at padding 4).
-        let ok = digits.len() == self.padding || (digits.len() > self.padding && !digits.starts_with('0'));
+        if digits.len() > 15 {
+            return None; // as in `from_path`
+        }
+        let ok = if self.padding_certain() {
+            // The exact padding, or longer numbers that outgrew it (frame 10000 at padding 4).
+            digits.len() == self.padding() || (digits.len() > self.padding() && !zero_padded(digits))
+        } else {
+            self.learn(digits)
+        };
         if !ok {
             return None;
         }
         digits.parse().ok()
+    }
+
+    /// Learn the padding from another number of the sequence; `false` if it cannot be one.
+    fn learn(&self, digits: &str) -> bool {
+        if zero_padded(digits) {
+            // Wider than the opened number, which has no leading zero: another sequence.
+            let fits = digits.len() <= self.digits;
+            if fits {
+                self.width.store(digits.len() | CERTAIN, Ordering::Relaxed);
+            }
+            return fits;
+        }
+        // At most as wide as the shortest number. (A certain width is larger: it stays.)
+        let shorter = |w: usize| (w & CERTAIN == 0 && digits.len() < w).then_some(digits.len());
+        let _ = self.width.try_update(Ordering::Relaxed, Ordering::Relaxed, shorter);
+        true
     }
 
     /// Glob for the directory listing; lets SMB servers filter on their side.
@@ -192,7 +252,7 @@ mod tests {
     #[test]
     fn parse_typical_names() {
         let (p, f) = SeqPattern::from_path(Path::new("D:/scans/reel1.0010234.dpx")).unwrap();
-        assert_eq!((p.prefix.as_str(), p.suffix.as_str(), p.padding, f), ("reel1.", ".dpx", 7, 10234));
+        assert_eq!((p.prefix.as_str(), p.suffix.as_str(), p.padding(), f), ("reel1.", ".dpx", 7, 10234));
         assert_eq!(p.file_name(5), "reel1.0000005.dpx");
 
         let (p, f) = SeqPattern::from_path(Path::new("shot_v2_1001.exr")).unwrap();
@@ -214,6 +274,42 @@ mod tests {
         assert_eq!(p.match_name("reel.01a1.dpx"), None);
         assert_eq!(p.match_name("other.0101.dpx"), None);
         assert_eq!(p.match_name("reel.0101.dpx.bak"), None);
+    }
+
+    #[test]
+    fn numbers_without_padding() {
+        // Opened in the middle of frame_1 ... frame_1000.
+        let (p, f) = SeqPattern::from_path(Path::new("x/frame_500.dpx")).unwrap();
+        assert_eq!((f, p.padding_certain()), (500, false));
+        // Before the folder is listed: both names a shorter number may have.
+        assert_eq!(p.file_name(99), "frame_099.dpx");
+        assert_eq!(p.unpadded_path(99), Some(Path::new("x").join("frame_99.dpx")));
+        assert_eq!(p.unpadded_path(501), None);
+        let copy = p.clone();
+        for n in [1000, 7, 10, 999, 0] {
+            assert_eq!(p.match_name(&format!("frame_{n}.dpx")), Some(n));
+        }
+        assert_eq!((copy.padding(), copy.file_name(7), copy.file_name(1000)), (1, "frame_7.dpx".into(), "frame_1000.dpx".into()));
+        assert_eq!(copy.unpadded_path(7), None);
+    }
+
+    #[test]
+    fn padding_shown_by_a_leading_zero() {
+        // The opened number has outgrown the padding; the shorter ones show it.
+        let (p, _) = SeqPattern::from_path(Path::new("x/scan_10000.dpx")).unwrap();
+        assert_eq!(p.match_name("scan_9999.dpx"), Some(9999));
+        assert_eq!(p.match_name("scan_0001.dpx"), Some(1));
+        assert_eq!((p.padding(), p.file_name(1), p.file_name(10001)), (4, "scan_0001.dpx".into(), "scan_10001.dpx".into()));
+        // From here on it is certain.
+        assert_eq!(p.match_name("scan_12.dpx"), None);
+        assert_eq!(p.match_name("scan_00012.dpx"), None);
+        assert_eq!(p.padding(), 4);
+
+        let (p, _) = SeqPattern::from_path(Path::new("x/scan_500.dpx")).unwrap();
+        assert_eq!(p.match_name("scan_00499.dpx"), None, "another sequence");
+        let (p, _) = SeqPattern::from_path(Path::new("x/scan_0500.dpx")).unwrap();
+        assert!(p.padding_certain());
+        assert_eq!(p.match_name("scan_7.dpx"), None);
     }
 
     #[test]

@@ -112,6 +112,28 @@ fn growing_sequence_is_followed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A sequence without leading zeros, opened in the middle: every frame is found, whether it is read
+/// before the folder is listed or after.
+#[test]
+fn a_sequence_without_padding_shows_all_its_frames() {
+    let dir = scratch("unpadded");
+    for f in 1..=120 {
+        std::fs::write(dir.join(format!("frame_{f}.dpx")), frame_bytes(tc_of(f))).unwrap();
+    }
+    let loader = Arc::new(Loader::new(LoaderConfig { threads: 2, budget_bytes: 64 << 20 }));
+    let session = Session::open(&dir.join("frame_100.dpx"), &loader);
+    for f in [100, 99, 9, 1, 120] {
+        wait_for("a frame", || shown_tc(&loader, f) == Some(tc_of(f).to_string()));
+    }
+    wait_for("the listing", || session.scan_info().done);
+    let info = session.scan_info();
+    assert_eq!((info.first, info.last, info.count, info.gaps.len()), (1, 120, 120, 0));
+    assert_eq!(session.display_name(), "frame_#.dpx");
+    assert_eq!(session.path_for(7), dir.join("frame_7.dpx"));
+    drop(session);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn half_written_frame_is_not_shown_before_it_is_complete() {
     let dir = scratch("partial");

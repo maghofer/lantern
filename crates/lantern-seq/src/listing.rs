@@ -103,7 +103,10 @@ impl Grouper {
             None => ((name.to_lowercase(), String::new()), None, 0),
         };
         let single = pattern.is_none();
-        let (prefix, suffix, padding) = pattern.map_or((name.to_string(), String::new(), 0), |p| (p.prefix, p.suffix, p.padding));
+        let (prefix, suffix, padding) = pattern.map_or((name.to_string(), String::new(), 0), |p| {
+            let w = p.padding();
+            (p.prefix, p.suffix, w)
+        });
         let g = self.groups.entry(key).or_insert_with(|| Group {
             prefix,
             suffix,

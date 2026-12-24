@@ -112,10 +112,19 @@ impl Item {
         let file = || self.path.file_name().map_or_else(|| self.path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
         match (self.kind, self.frames, SeqPattern::from_path(&self.path)) {
             (Kind::Sequence, Some((first, last, _)), Some((p, _))) if last > first => {
-                let w = p.padding;
+                let w = p.padding();
                 format!("{}[{first:0w$}-{last:0w$}]{}", p.prefix, p.suffix)
             }
             _ => file(),
+        }
+    }
+
+    /// The sequence is listed and `first` is its first file. Take that as the path when its number
+    /// has fewer digits: only then does the path show how the numbers are padded.
+    fn set_first_file(&mut self, first: &Path) {
+        let digits = |p: &Path| SeqPattern::from_path(p).map(|(p, _)| p.padding());
+        if self.kind == Kind::Sequence && digits(first) != digits(&self.path) {
+            self.path = first.to_path_buf();
         }
     }
 
@@ -189,6 +198,8 @@ enum Msg {
 struct Measured {
     kind: Kind,
     frames: Option<(i64, i64, usize)>,
+    /// A sequence's first file.
+    first: Option<PathBuf>,
     len: Len,
     note: Option<String>,
 }
@@ -630,8 +641,8 @@ impl Playlist {
     }
 
     /// What the open A session knows once it is listed or open: its frames, and the rate its
-    /// frames carry. Corrects a stale or assumed length.
-    pub fn observe_a(&mut self, first: i64, last: i64, count: usize, fps: Option<f64>) {
+    /// frames carry. Corrects a stale or assumed length. `first_file`: the first frame's file.
+    pub fn observe_a(&mut self, first: i64, last: i64, count: usize, first_file: &Path, fps: Option<f64>) {
         let Some(it) = self.a.and_then(|a| self.get_mut(a)) else { return };
         let frames = last - first + 1;
         if frames < 1 {
@@ -654,6 +665,7 @@ impl Playlist {
             it.len = len;
             if listed.is_some() {
                 it.frames = listed;
+                it.set_first_file(first_file);
             }
             it.note = None;
             self.changed();
@@ -754,6 +766,9 @@ impl Playlist {
                             (it.kind, it.len, it.note) = (m.kind, m.len, m.note);
                             if m.frames.is_some() {
                                 it.frames = m.frames;
+                            }
+                            if let Some(first) = &m.first {
+                                it.set_first_file(first);
                             }
                             self.changed();
                         }
@@ -979,39 +994,37 @@ fn measure_loop(jobs: &Jobs, tx: &Sender<Msg>, ctx: &egui::Context) {
 }
 
 fn measure(job: &Job) -> Measured {
-    let failed = |kind, e: String| Measured { kind, frames: job.frames, len: Len::Unknown, note: Some(e) };
+    let failed = |kind, e: String| Measured { kind, frames: job.frames, first: None, len: Len::Unknown, note: Some(e) };
     match job.kind {
-        Kind::Disc => Measured { kind: Kind::Disc, frames: None, len: Len::Unknown, note: None },
+        Kind::Disc => Measured { kind: Kind::Disc, frames: None, first: None, len: Len::Unknown, note: None },
         Kind::Movie | Kind::Sound => match lantern_media::probe_length(&job.path) {
-            Ok(l) => Measured { kind: job.kind, frames: None, len: Len::Known { frames: l.frames, fps: l.fps, assumed: false }, note: None },
+            Ok(l) => Measured { kind: job.kind, frames: None, first: None, len: Len::Known { frames: l.frames, fps: l.fps, assumed: false }, note: None },
             Err(e) => failed(job.kind, e),
         },
         Kind::Sequence | Kind::Still => {
-            let (first, last, count) = match job.frames {
-                Some(f) => f,
-                None => match count_frames(&job.path) {
+            let pattern = SeqPattern::from_path(&job.path).map(|(p, _)| p);
+            let (first, last, count) = match (job.frames, &pattern) {
+                (Some(f), _) => f,
+                (None, None) => (0, 0, 1), // no frame number: a sequence of one
+                (None, Some(p)) => match count_frames(p) {
                     Ok(f) => f,
                     Err(e) => return failed(job.kind, e),
                 },
             };
-            let first_path = match SeqPattern::from_path(&job.path) {
-                Some((p, _)) => p.path_for(first),
-                None => job.path.clone(),
-            };
+            let first_path = pattern.map_or_else(|| job.path.clone(), |p| p.path_for(first));
             let fps = sequence_fps(&first_path);
             let kind = if count <= 1 { Kind::Still } else { Kind::Sequence };
             let len = Len::Known { frames: last - first + 1, fps: fps.unwrap_or(ASSUMED_FPS), assumed: fps.is_none() };
-            Measured { kind, frames: Some((first, last, count)), len, note: None }
+            Measured { kind, frames: Some((first, last, count)), first: Some(first_path), len, note: None }
         }
     }
 }
 
-/// First and last frame and file count of the sequence `path` is a frame of (one listing of its
-/// folder, filtered by the server); a file without a frame number is a sequence of one.
-fn count_frames(path: &Path) -> Result<(i64, i64, usize), String> {
-    let Some((pattern, _)) = SeqPattern::from_path(path) else { return Ok((0, 0, 1)) };
+/// First and last frame and file count of a sequence (one listing of its folder, filtered by the
+/// server).
+fn count_frames(pattern: &SeqPattern) -> Result<(i64, i64, usize), String> {
     let (mut lo, mut hi, mut n) = (i64::MAX, i64::MIN, 0usize);
-    lantern_seq::scan(&pattern, 4096, |batch| {
+    lantern_seq::scan(pattern, 4096, |batch| {
         for &f in batch {
             (lo, hi, n) = (lo.min(f), hi.max(f), n + 1);
         }
@@ -1159,6 +1172,27 @@ mod tests {
         // Movies with numbers in their names are separate files, not frames.
         assert_ne!(key_of(Path::new(r"C:\a\clip_01.mov")), key_of(Path::new(r"C:\a\clip_02.mov")));
         assert_eq!(kind_of(Path::new(r"C:\a\VIDEO_TS")), Kind::Disc);
+    }
+
+    #[test]
+    fn a_sequence_without_padding_is_named_and_opened_by_its_files() {
+        let dir = std::env::temp_dir().join(format!("lantern-playlist-unpadded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 1..=100 {
+            std::fs::write(dir.join(format!("frame_{n}.tif")), b"").unwrap();
+        }
+        let path = dir.join("frame_50.tif");
+        let mut it = Item::new(path.clone(), Kind::Sequence);
+        let m = measure(&Job { generation: 0, id: 0, path, kind: Kind::Sequence, frames: None });
+        assert_eq!(m.frames, Some((1, 100, 100)));
+        it.frames = m.frames;
+        it.set_first_file(&m.first.unwrap());
+        assert_eq!(it.name(), "frame_[1-100].tif");
+        assert_eq!(it.first_path(), dir.join("frame_1.tif"));
+        it.position = Some(100);
+        assert_eq!(it.open_path(), dir.join("frame_100.tif"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -309,6 +309,9 @@ impl Markers {
     /// Call every frame with the open sequence or movie: a different one loads its markers file
     /// (on a thread; the file of the one before is written first).
     pub fn watch(&mut self, session: Option<&Session>, ctx: &egui::Context) {
+        // The file is found by the sequence's pattern (`reel_####.dpx`): wait for the folder's
+        // listing if only that shows how the numbers are padded.
+        let session = session.filter(|s| s.pattern.as_ref().is_none_or(|p| p.padding_certain()) || s.scan_info().done);
         let path = session.map(|s| s.path.clone());
         if path == self.watched {
             return;

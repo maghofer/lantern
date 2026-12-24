@@ -160,10 +160,20 @@ fn load_error(e: IoError) -> LoadError {
 
 impl FrameSource for SequenceSource {
     fn load(&self, frame: i64, cancelled: &dyn Fn() -> bool) -> Result<Arc<RawImage>, LoadError> {
-        let path = match &self.pattern {
-            Some(p) => p.path_for(frame),
-            None => self.single.clone(),
+        let Some(p) = &self.pattern else {
+            return self.load_file(frame, self.single.clone(), cancelled);
         };
+        // The folder may not be listed yet, so whether the numbers are padded may not be known.
+        let other = p.unpadded_path(frame);
+        match (self.load_file(frame, p.path_for(frame), cancelled), other) {
+            (Err(LoadError::Missing), Some(other)) => self.load_file(frame, other, cancelled),
+            (r, _) => r,
+        }
+    }
+}
+
+impl SequenceSource {
+    fn load_file(&self, frame: i64, path: PathBuf, cancelled: &dyn Fn() -> bool) -> Result<Arc<RawImage>, LoadError> {
         let Some(disk) = &self.disk else {
             return lantern_io::read_image_cancellable(&path, cancelled).map(Arc::new).map_err(load_error);
         };
@@ -589,7 +599,7 @@ impl Session {
             return n.clone();
         }
         match &self.pattern {
-            Some(p) => format!("{}{}{}", p.prefix, "#".repeat(p.padding), p.suffix),
+            Some(p) => format!("{}{}{}", p.prefix, "#".repeat(p.padding()), p.suffix),
             None => self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         }
     }
