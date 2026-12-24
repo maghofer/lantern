@@ -1588,6 +1588,13 @@ impl LanternApp {
         }
     }
 
+    /// B back to where the sync puts it.
+    fn line_up_b(&mut self) {
+        if let Some(b) = &mut self.b {
+            b.compare.set_offset(0);
+        }
+    }
+
     /// B's pane has the focus (see `focus_b`).
     fn b_focused(&self) -> bool {
         self.b.is_some() && self.focus_b
@@ -2879,6 +2886,7 @@ impl LanternApp {
         let diff_area = if self.marquee.rect.is_some() { "over the marquee" } else { "over the whole frame" };
         let keys = &self.keys;
         let ab = &mut self.ab;
+        let mut line_up = false;
         ui.horizontal_wrapped(|ui| {
             use CompareIcon as I;
             let modes = [
@@ -2968,8 +2976,7 @@ impl LanternApp {
                 SyncBy::Still => "B is a single image: shown with every frame.",
             };
             let link_tip = format!(
-                "Linked: the playheads move together, B {} frames from where the sync puts it.\nNot linked: the pane under the pointer (or B's row of the timeline) moves only its own playhead; playing moves both.\n{how}\n{}",
-                mapping.offset,
+                "On: moving through A moves B along. Off: the pane under the pointer, or each row of the timeline, moves only its own playhead; playing moves both.\nB's handle on the timeline always moves B alone.\n{how}\n{}",
                 keys.hint(Action::LinkPlayheads)
             );
             if toggle_button(ui, self.link_playheads, "Link playheads").on_hover_text(link_tip).clicked() {
@@ -2979,12 +2986,16 @@ impl LanternApp {
                 let off = mapping.offset;
                 let text = if off == 0 { "B +0".to_string() } else { format!("B {off:+}") };
                 ui.label(RichText::new(text).monospace().color(if off == 0 { theme::TEXT_WEAK } else { theme::COMPARE_B }))
-                    .on_hover_text(format!("B's playhead, frames from where the sync puts it. {}, {}", keys.hint(Action::BLater), keys.hint(Action::BEarlier)));
+                    .on_hover_text(format!("How far B is moved from where it lines up with A. Drag B's handle on the timeline to change it, or use {}, {}", keys.hint(Action::BLater), keys.hint(Action::BEarlier)));
+                line_up = ui.add_enabled(off != 0, egui::Button::new("Line up")).on_hover_text("B back to +0").clicked();
             }
             ui.separator();
             ui.label(RichText::new(format!("A {}", truncate_name(&name_a, 40))).color(theme::COMPARE_A)).on_hover_text(name_a.clone());
             ui.label(RichText::new(format!("B {}", truncate_name(&name_b, 40))).color(theme::COMPARE_B)).on_hover_text(name_b.clone());
         });
+        if line_up {
+            self.line_up_b();
+        }
     }
 
     fn view_menu(&mut self, ui: &mut Ui) {
@@ -3336,6 +3347,14 @@ impl LanternApp {
                 self.seek_by_pointer(f);
             }
             Some(timeline::Pick::B(f)) => self.pick_b(f),
+            Some(timeline::Pick::MoveB(f)) => {
+                self.play.playing = false;
+                self.sound.stop();
+                if let Some(now) = self.b.as_ref().and_then(|b| b.compare.b_playhead(self.current)) {
+                    self.nudge_b(f - now);
+                }
+            }
+            Some(timeline::Pick::LineUpB) => self.line_up_b(),
             None => {}
         }
     }

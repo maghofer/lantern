@@ -103,6 +103,8 @@ pub const CACHE_SSD: Color32 = Color32::from_rgb(82, 142, 226);
 pub const COMPARE_A: Color32 = Color32::from_rgb(118, 192, 240);
 /// Compare side B (top bar, wipe handle, side label, timeline RAM track, bottom-bar frame).
 pub const COMPARE_B: Color32 = Color32::from_rgb(235, 150, 72);
+/// B's handle on the timeline under the pointer.
+pub const COMPARE_B_HOT: Color32 = Color32::from_rgb(255, 186, 118);
 /// Compare side B frame extent on the timeline.
 pub const COMPARE_B_DIM: Color32 = Color32::from_rgb(92, 60, 32);
 /// Standalone audio waveform trace.

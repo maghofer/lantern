@@ -5,7 +5,7 @@
 //! click shows everything again. Zoomed in, the view follows the playhead when it moves out.
 
 use lantern_core::{Gaps, Timecode};
-use egui::{Align2, Color32, CursorIcon, FontId, PointerButton, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, FontId, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use crate::ruler::{self, Scale};
 use crate::theme;
@@ -46,12 +46,50 @@ pub struct BTrack<'a> {
     pub playhead: Option<i64>,
 }
 
-/// A frame picked on the bar: on A's rows, or on B's row (B's playhead goes there).
+/// What the pointer did on the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
+    /// A frame picked on A's rows.
     A(i64),
+    /// A frame picked on B's row: B's playhead goes there.
     B(i64),
+    /// B's handle dragged to this frame of its row: B moves alone, A stays.
+    MoveB(i64),
+    /// Double click on B's handle: back to where the sync puts it.
+    LineUpB,
 }
+
+/// B's handle being dragged.
+#[derive(Clone, Copy, Debug)]
+struct Grab {
+    /// Where B's playhead is, in frames with the fraction.
+    at: f64,
+    /// ... and how far that is from the pointer, so the handle does not jump when it is caught.
+    from_pointer: f64,
+}
+
+impl Grab {
+    /// The pointer is over frame `pointer` and moved `dx` points since the last time. `fine`:
+    /// [`FINE`] points for each frame, however many frames a point of the bar holds.
+    fn moved(&mut self, pointer: f64, dx: f64, per_px: f64, fine: bool) -> i64 {
+        if fine {
+            self.at += dx * per_px.min(1.0 / FINE);
+            self.from_pointer = self.at - pointer;
+        } else {
+            self.at = pointer + self.from_pointer;
+        }
+        self.at.floor() as i64
+    }
+}
+
+/// Points for one frame when B's handle is dragged with Shift.
+const FINE: f64 = 6.0;
+
+/// Height of B's row (compare mode), under the ruler; A's marks sit below it.
+const B_ROW: f32 = 20.0;
+
+/// Width of the A and B handles.
+const HANDLE: f32 = 18.0;
 
 /// Contiguous runs of a sorted frame list: `(start, end)` inclusive.
 fn runs(sorted: &[i64]) -> impl Iterator<Item = (i64, i64)> + '_ {
@@ -75,6 +113,8 @@ pub struct TimelineView {
     zoom: Option<(f64, f64)>,
     /// The playhead at the last UI frame, to follow it when it moves.
     last_current: Option<i64>,
+    /// B's handle, while it is dragged.
+    b_grab: Option<Grab>,
 }
 
 impl TimelineView {
@@ -124,8 +164,6 @@ impl TimelineView {
 
 /// Draws the bar and returns a new frame if the user clicked or dragged on it.
 pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Option<Pick> {
-    // B's row (compare mode) takes the top B_ROW points; A's marks sit below it.
-    const B_ROW: f32 = 10.0;
     let height = RULER + 24.0 + if d.b.is_some() { B_ROW } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     let (first, n) = (d.first as f64, (d.last - d.first + 1).max(1) as f64);
@@ -146,12 +184,10 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
         let span = view.get(first, n).1;
         view.pan(-resp.drag_delta().x as f64 / width * span, first, n);
     }
-    if resp.double_clicked() {
-        view.zoom = None;
-    }
     // Scrubbing at (or past) an end of a zoomed bar moves along.
     if view.zoom.is_some()
         && resp.dragged_by(PointerButton::Primary)
+        && !(view.b_grab.is_some() && ui.input(|i| i.modifiers.shift))
         && let Some(pos) = resp.interact_pointer_pos()
     {
         const EDGE: f32 = 14.0;
@@ -164,8 +200,46 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
         }
     }
     let (v0, vspan) = view.get(first, n);
-    if resp.dragged_by(PointerButton::Middle) {
+
+    // B's handle: on its own row, held at the bar's end when B's playhead is outside the part shown.
+    let row_b = rect.top() + RULER..rect.top() + RULER + B_ROW;
+    let handle_x = d.b.as_ref().and_then(|b| b.playhead).map(|f| {
+        let x = rect.left() as f64 + (f as f64 + 0.5 - v0) / vspan * width;
+        (x as f32).clamp(rect.left() + HANDLE * 0.5, rect.right() - HANDLE * 0.5)
+    });
+    let on_handle = |p: Pos2| handle_x.is_some_and(|x| (p.x - x).abs() <= HANDLE * 0.5 + 4.0 && row_b.contains(&p.y));
+    let (pressed, down, fine) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.shift));
+    if !down {
+        view.b_grab = None;
+    }
+    let mut pick = None;
+    let line_up = resp.double_clicked() && resp.interact_pointer_pos().is_some_and(on_handle);
+    if line_up {
+        view.b_grab = None;
+        pick = Some(Pick::LineUpB);
+    } else if let (true, Some(pos), Some(at)) = (down && resp.is_pointer_button_down_on(), resp.interact_pointer_pos(), d.b.as_ref().and_then(|b| b.playhead)) {
+        let over = |x: f32| v0 + (x - rect.left()) as f64 / width * vspan;
+        let pointer = over(pos.x);
+        // From where it was pressed: a slow frame can bring the first movement along with it.
+        if let (true, Some(origin)) = (pressed, ui.input(|i| i.pointer.press_origin()).filter(|&p| on_handle(p))) {
+            view.b_grab = Some(Grab { at: at as f64 + 0.5, from_pointer: at as f64 + 0.5 - over(origin.x) });
+        }
+        if let Some(g) = &mut view.b_grab {
+            let dx = ui.input(|i| i.pointer.delta().x) as f64;
+            let to = g.moved(pointer, if pressed { 0.0 } else { dx }, vspan / width, fine);
+            // Not so far that no frame of B is left beside A.
+            let (lo, hi) = d.b.as_ref().and_then(|b| b.extent).unwrap_or((d.first, d.last));
+            let to = to.clamp(lo.min(d.first), hi.max(d.last));
+            pick = (to != at).then_some(Pick::MoveB(to));
+        }
+    }
+    let grabbed = view.b_grab.is_some();
+    let over_handle = grabbed || (!down && resp.hover_pos().is_some_and(on_handle));
+
+    if grabbed || resp.dragged_by(PointerButton::Middle) {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if over_handle {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
     } else if resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     } else if resp.hovered() {
@@ -224,7 +298,8 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
 
     // B: where it has frames (dark orange), what is in RAM (orange) and missing (red).
     if let Some(b) = &d.b {
-        let (y0, y1) = (track + 2.0, track + B_ROW - 2.0);
+        // A strip at the row's lower edge, as A's is, so B's handle stands out from it.
+        let (y0, y1) = (a_top - 6.0, a_top - 1.0);
         if let Some((a, z)) = b.extent.and_then(|(a, z)| clipped(a, z)) {
             p.rect_filled(span(a, z, y0, y1), 0.0, theme::COMPARE_B_DIM);
         }
@@ -237,8 +312,10 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
             p.rect_filled(span(a, z, y0, y1), 0.0, theme::STATUS_ALERT);
         }
         p.line_segment([pos2(rect.left(), a_top), pos2(rect.right(), a_top)], Stroke::new(1.0, theme::BORDER_SUBTLE));
-        p.text(pos2(rect.left() + 4.0, track + B_ROW * 0.5), Align2::LEFT_CENTER, "B", FontId::monospace(9.5), theme::COMPARE_B.gamma_multiply(0.75));
-        p.text(pos2(rect.left() + 4.0, a_top + 11.0), Align2::LEFT_CENTER, "A", FontId::monospace(9.5), theme::TEXT_WEAK);
+        if b.playhead.is_none() {
+            // A still has no handle: its letter marks the row.
+            p.text(pos2(rect.left() + 4.0, track + 7.0), Align2::LEFT_CENTER, "B", FontId::monospace(9.5), theme::COMPARE_B.gamma_multiply(0.75));
+        }
     }
 
     // On the SSD: a thin blue line above the green RAM-cache line.
@@ -297,7 +374,12 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
     }
 
     // Hover preview: hairline and frame/cache/marker readout so scrubbing is never blind.
-    if resp.hovered()
+    if over_handle && !grabbed {
+        let off = d.b.as_ref().and_then(|b| b.playhead).map_or(0, |f| f - d.current);
+        let now = if off == 0 { "B is lined up with A.".to_string() } else { format!("B is {off:+} from where it lines up with A. Double click: back in line.") };
+        resp.clone().on_hover_text_at_pointer(format!("Drag to move B alone; A stays.\nWith Shift: frame by frame.\n{now}"));
+    } else if resp.hovered()
+        && !grabbed
         && let Some(pos) = resp.hover_pos()
     {
         p.line_segment([pos2(pos.x, rect.top()), pos2(pos.x, rect.bottom())], Stroke::new(1.0, theme::HAIRLINE));
@@ -332,30 +414,63 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
         resp.clone().on_hover_text_at_pointer(tip);
     }
 
-    // B's playhead: orange, on B's row, under the ruler.
-    if let Some(bp) = d.b.as_ref().and_then(|b| b.playhead).filter(|f| (d.first..=d.last).contains(f)) {
-        let bx = span(bp, bp, track, track + B_ROW).center().x;
-        let orange = theme::COMPARE_B;
-        p.line_segment([pos2(bx, track - 4.0), pos2(bx, track + B_ROW)], Stroke::new(2.0, orange));
-        p.add(Shape::convex_polygon(vec![pos2(bx - 4.0, track - 5.0), pos2(bx + 4.0, track - 5.0), pos2(bx, track)], orange, Stroke::NONE));
-    }
     let ph = span(d.current, d.current, rect.top(), rect.bottom());
     let cx = ph.center().x;
     p.rect_filled(ph, 0.0, Color32::from_white_alpha(55));
     p.line_segment([pos2(cx, rect.top()), pos2(cx, rect.bottom())], Stroke::new(1.5, theme::TEXT_STRONG));
-    // A small cap makes the playhead easy to spot across a wide 4K bar.
-    p.add(Shape::convex_polygon(vec![pos2(cx - 4.0, rect.top()), pos2(cx + 4.0, rect.top()), pos2(cx, rect.top() + 5.0)], theme::TEXT_STRONG, Stroke::NONE));
+    let handle = |r: Rect, name: &str, fill: Color32| {
+        p.rect_filled(r.expand(1.0), 4.0, theme::SURFACE_WELL);
+        p.rect_filled(r, 3.0, fill);
+        p.text(r.center(), Align2::CENTER_CENTER, name, FontId::monospace(11.0), theme::SURFACE_WELL);
+    };
+    if let (Some(b), Some(hx)) = (&d.b, handle_x) {
+        // Two playheads: each has a handle with its letter, A's on the ruler, B's on B's row, and
+        // the distance between them is written beside B's.
+        if (rect.left()..=rect.right()).contains(&cx) {
+            let x = cx.clamp(rect.left() + HANDLE * 0.5, rect.right() - HANDLE * 0.5);
+            handle(Rect::from_center_size(pos2(x, rect.top() + 7.0), vec2(HANDLE, 13.0)), "A", theme::TEXT_STRONG);
+        }
+        let orange = if over_handle { theme::COMPARE_B_HOT } else { theme::COMPARE_B };
+        let r = Rect::from_center_size(pos2(hx, track + B_ROW * 0.5), vec2(HANDLE, B_ROW - 4.0));
+        let off = b.playhead.map_or(0, |f| f - d.current);
+        if off != 0 {
+            let y = r.center().y;
+            let to = cx.clamp(rect.left(), rect.right());
+            p.line_segment([pos2(hx, y), pos2(to, y)], Stroke::new(1.5, orange));
+            // On the side away from A, unless the bar ends there.
+            let text = p.layout_no_wrap(format!("{off:+}"), FontId::monospace(11.0), orange);
+            let w = text.size().x + 8.0;
+            let right = if off > 0 { r.right() + 3.0 + w <= rect.right() } else { r.left() - 3.0 - w < rect.left() };
+            let x0 = if right { r.right() + 3.0 } else { r.left() - 3.0 - w };
+            let plate = Rect::from_min_size(pos2(x0, r.top()), vec2(w, r.height()));
+            p.rect_filled(plate, 3.0, theme::SURFACE_WELL);
+            p.galley(pos2(x0 + 4.0, y - text.size().y * 0.5), text, orange);
+        }
+        handle(r, "B", orange);
+    } else {
+        // A small cap makes the playhead easy to spot across a wide 4K bar.
+        p.add(Shape::convex_polygon(vec![pos2(cx - 4.0, rect.top()), pos2(cx + 4.0, rect.top()), pos2(cx, rect.top() + 5.0)], theme::TEXT_STRONG, Stroke::NONE));
+    }
     p.rect_stroke(rect, 3.0, Stroke::new(1.0, theme::BORDER_STRONG), StrokeKind::Inside);
 
-    let primary = ui.input(|i| i.pointer.primary_down());
-    if ((resp.is_pointer_button_down_on() && primary) || resp.clicked())
+    if line_up || grabbed {
+        return pick;
+    }
+    if resp.double_clicked() {
+        view.zoom = None;
+    }
+    if ((resp.is_pointer_button_down_on() && down) || resp.clicked())
         // The first click of a double click went to the frame; the zoom is another one by now.
         && !resp.double_clicked()
         && let Some(pos) = resp.interact_pointer_pos()
     {
         // A press on B's row moves B's playhead, for the whole drag.
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-        let on_b = d.b.as_ref().is_some_and(|b| b.playhead.is_some()) && origin.y >= track && origin.y < track + B_ROW;
+        let on_b = d.b.as_ref().is_some_and(|b| b.playhead.is_some()) && row_b.contains(&origin.y);
+        // Letting go of B's handle is not a click on its row.
+        if resp.clicked() && !down && on_handle(origin) {
+            return None;
+        }
         let f = frame_at(pos.x);
         return Some(if on_b { Pick::B(f) } else { Pick::A(f) });
     }
@@ -364,7 +479,7 @@ pub fn show(ui: &mut Ui, view: &mut TimelineView, d: &TimelineData<'_>) -> Optio
 
 #[cfg(test)]
 mod tests {
-    use super::{TimelineView, runs};
+    use super::*;
 
     #[test]
     fn zoom_keeps_the_pointer_and_stays_inside() {
@@ -381,7 +496,7 @@ mod tests {
 
     #[test]
     fn follows_the_playhead_only_when_it_moves() {
-        let mut v = TimelineView { zoom: Some((0.0, 100.0)), last_current: None };
+        let mut v = TimelineView { zoom: Some((0.0, 100.0)), last_current: None, b_grab: None };
         v.follow(50, 0.0, 1000.0);
         assert_eq!(v.zoom, Some((0.0, 100.0)));
         v.follow(100, 0.0, 1000.0);
@@ -391,6 +506,162 @@ mod tests {
         assert_eq!(v.zoom, Some((390.5, 100.0)), "looking elsewhere");
         v.follow(900, 0.0, 1000.0);
         assert_eq!(v.zoom, Some((850.5, 100.0)), "centred after a jump");
+    }
+
+    #[test]
+    fn b_handle_follows_the_pointer_and_shift_moves_it_slowly() {
+        // 50 frames per point; caught 100 frames beside its middle: it does not jump.
+        let mut g = Grab { at: 1000.5, from_pointer: 100.0 };
+        assert_eq!(g.moved(900.5, 0.0, 50.0, false), 1000);
+        assert_eq!(g.moved(1000.5, 2.0, 50.0, false), 1100);
+        // With Shift the same way on the bar is a few frames.
+        assert_eq!(g.moved(1000.5 + 50.0 * 2.0 * FINE, 2.0 * FINE, 50.0, true), 1102);
+        // Shift let go: on from there, without a jump.
+        assert_eq!(g.moved(1000.5 + 50.0 * 2.0 * FINE, 0.0, 50.0, false), 1102);
+        // Zoomed in further than that, Shift changes nothing.
+        let mut g = Grab { at: 10.5, from_pointer: 0.0 };
+        assert_eq!(g.moved(11.5, 20.0, 0.05, true), 11);
+    }
+
+    /// The bar with A and B of 1000 frames, one point each, driven by pointer events.
+    struct Bar {
+        ctx: egui::Context,
+        view: TimelineView,
+        time: f64,
+        a: i64,
+        b: i64,
+        area: egui::Rect,
+    }
+
+    impl Bar {
+        fn new() -> Self {
+            let mut bar = Bar { ctx: egui::Context::default(), view: TimelineView::default(), time: 0.0, a: 500, b: 500, area: egui::Rect::NOTHING };
+            bar.frame(vec![], egui::Modifiers::NONE);
+            bar
+        }
+
+        fn frame(&mut self, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Option<Pick> {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            self.time += 0.05;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 200.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let missing = lantern_core::Gaps::default();
+            let mut pick = None;
+            let mut out = self.ctx.clone().run_ui(input, |ui| {
+                self.area = ui.available_rect_before_wrap();
+                let b = BTrack { cached: &[], missing: &missing, extent: Some((0, 999)), playhead: Some(self.b) };
+                let d = TimelineData {
+                    first: 0,
+                    last: 999,
+                    current: self.a,
+                    cached: &[],
+                    missing: &missing,
+                    failed: &[],
+                    range: None,
+                    ssd: &[],
+                    scale: Scale::Frames,
+                    tc: None,
+                    b: Some(b),
+                    marks: &[],
+                };
+                pick = show(ui, &mut self.view, &d);
+            });
+            out.textures_delta.clear();
+            // What the window does with it, A and B linked.
+            match pick {
+                Some(Pick::A(f)) => (self.a, self.b) = (f, self.b + f - self.a),
+                Some(Pick::B(f)) => (self.a, self.b) = (self.a + f - self.b, f),
+                Some(Pick::MoveB(f)) => self.b = f,
+                Some(Pick::LineUpB) => self.b = self.a,
+                None => {}
+            }
+            pick
+        }
+
+        /// The middle of a frame, on B's row or on A's.
+        fn at(&self, frame: i64, b: bool) -> egui::Pos2 {
+            let y = self.area.top() + RULER + if b { B_ROW * 0.5 } else { B_ROW + 14.0 };
+            egui::pos2(self.area.left() + (frame as f32 + 0.5) / 1000.0 * self.area.width(), y)
+        }
+
+        fn button(&mut self, pos: egui::Pos2, pressed: bool, modifiers: egui::Modifiers) {
+            self.frame(vec![egui::Event::PointerMoved(pos)], modifiers);
+            self.frame(vec![egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }], modifiers);
+        }
+
+        fn drag(&mut self, from: egui::Pos2, to: egui::Pos2, modifiers: egui::Modifiers) {
+            self.button(from, true, modifiers);
+            for i in 1..=10 {
+                self.frame(vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 10.0))], modifiers);
+            }
+            self.button(to, false, modifiers);
+            self.frame(vec![], modifiers);
+        }
+
+        fn click(&mut self, pos: egui::Pos2) {
+            self.button(pos, true, egui::Modifiers::NONE);
+            self.button(pos, false, egui::Modifiers::NONE);
+            self.frame(vec![], egui::Modifiers::NONE);
+        }
+    }
+
+    #[test]
+    fn dragging_b_s_handle_moves_b_alone() {
+        let mut bar = Bar::new();
+        // Caught beside its middle: it neither jumps nor takes A along.
+        let grip = bar.at(500, true) + egui::vec2(8.0, 0.0);
+        bar.button(grip, true, egui::Modifiers::NONE);
+        assert_eq!((bar.a, bar.b), (500, 500));
+        bar.button(grip, false, egui::Modifiers::NONE);
+        bar.frame(vec![], egui::Modifiers::NONE);
+        assert_eq!((bar.a, bar.b), (500, 500), "a press on the handle without moving changes nothing");
+        bar.time += 2.0;
+        let (from, to) = (bar.at(500, true), bar.at(620, true));
+        bar.drag(from, to, egui::Modifiers::NONE);
+        assert_eq!((bar.a, bar.b), (500, 620));
+        // The pointer may leave the row (and the bar) on the way.
+        bar.time += 2.0;
+        let (from, to) = (bar.at(620, true), bar.at(480, false) + egui::vec2(0.0, 90.0));
+        bar.drag(from, to, egui::Modifiers::NONE);
+        assert_eq!((bar.a, bar.b), (500, 480));
+        // Press and movement in one slow frame.
+        bar.time += 2.0;
+        let (from, to) = (bar.at(480, true), bar.at(490, true));
+        bar.frame(vec![egui::Event::PointerMoved(from)], egui::Modifiers::NONE);
+        let press = egui::Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+        bar.frame(vec![press, egui::Event::PointerMoved(to)], egui::Modifiers::NONE);
+        assert_eq!((bar.a, bar.b), (500, 490));
+        bar.drag(to, bar.at(480, true), egui::Modifiers::NONE);
+        assert_eq!((bar.a, bar.b), (500, 480));
+        // Twice clicked: back in line.
+        bar.time += 2.0;
+        let on = bar.at(480, true);
+        bar.click(on);
+        bar.click(on);
+        assert_eq!((bar.a, bar.b), (500, 500));
+        assert!(bar.view.zoom.is_none() && bar.view.b_grab.is_none());
+    }
+
+    #[test]
+    fn shift_drags_b_frame_by_frame() {
+        let mut bar = Bar::new();
+        let (from, to) = (bar.at(500, true), bar.at(500, true) + egui::vec2(6.0 * FINE as f32, 0.0));
+        bar.drag(from, to, egui::Modifiers::SHIFT);
+        assert_eq!(bar.a, 500);
+        assert!((505..=506).contains(&bar.b), "{}", bar.b);
+    }
+
+    #[test]
+    fn the_rows_beside_b_s_handle_work_as_before() {
+        let mut bar = Bar::new();
+        let on = bar.at(300, true);
+        bar.click(on);
+        assert_eq!((bar.a, bar.b), (300, 300));
+        // A's playhead is caught on its own row, right under B's handle.
+        bar.time += 2.0;
+        let (from, to) = (bar.at(300, false), bar.at(700, false));
+        bar.drag(from, to, egui::Modifiers::NONE);
+        assert_eq!((bar.a, bar.b), (700, 700));
     }
 
     #[test]
