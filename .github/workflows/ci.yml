@@ -19,6 +19,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
   # scripts/get-ffmpeg.ps1 needs it while the repository is private.
   GH_TOKEN: ${{ github.token }}
 
@@ -34,14 +35,15 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') }}
+          # The packages take most of the time; keep them when only a test fails.
+          cache-on-failure: true
       - name: Get FFmpeg
         shell: powershell
         run: scripts\get-ffmpeg.ps1
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   installer:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository

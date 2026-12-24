@@ -31,7 +31,7 @@ only, no GPL.
 | Stack | Rust + wgpu + egui (eframe) |
 | Formats | DPX (primary), EXR, TIFF/PNG/JPEG, Cintel raw, all common movies via FFmpeg (LGPL 8.1 DLLs, delay-loaded), discs and DCPs |
 | Colour | Own pipeline applying a LUT (.cube/.3dl, 1D + 3D, in the shader); OCIO only ever as an optional backend baking into the same LUT textures |
-| FFmpeg | Our own build of an official release (`scripts/build-ffmpeg.sh`, made by GitHub, kept in a release `ffmpeg-<version>` with its complete source). Ready-made builds link some 50 more libraries into the DLLs, all of whose sources and notices would have to go with a public installer. Only dav1d (AV1) and zlib are linked in. Lost with the change: formats only outside libraries read (JPEG XL, AVS3, tracker music) |
+| FFmpeg | Our own build of an official release (`scripts/build-ffmpeg.sh`, made by GitHub, kept in a release `ffmpeg-<version>` with its complete source). Ready-made builds link some 50 more libraries into the DLLs, all of whose sources and notices would have to go with a public installer. Only dav1d (AV1) and zlib are linked in. Lost with the change: formats only outside libraries read (JPEG XL, AVS3, tracker music). Decoding speed against the ready-made build (synthetic 4K movies, 2026-12-24): equal for ProRes, DNxHR, H.264, HEVC and AV1, about 5% slower for JPEG 2000 (older compiler) |
 | Public installer | Built by GitHub from a tag, never on a PC (whose paths would end up in the exe), without an update folder. A release starts as a draft; a person publishes it. Not signed for now |
 | Cache | RAM + local SSD tier (raw file bytes, keyed by path + size + mtime) |
 | Instances | Single instance: a second launch hands the path over a named pipe (~5–15 ms); `--new-window` opts out |

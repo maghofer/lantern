@@ -12,9 +12,12 @@ fn main() {
         return;
     };
     let bin = lib.parent().map(|p| p.join("bin")).unwrap_or_default();
-    // OUT_DIR is target\<profile>\build\lantern-movie-<hash>\out.
+    // OUT_DIR is target\<profile>\build\lantern-movie-<hash>\out, or with newer versions of Cargo
+    // target\<profile>\build\lantern-movie\<hash>\out.
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let Some(profile) = out.ancestors().nth(3) else { return };
+    let Some(profile) = out.ancestors().find(|a| a.file_name().is_some_and(|n| n == "build")).and_then(Path::parent) else { return };
+    // Cargo puts this folder on PATH for `cargo test` and `cargo run`, wherever it keeps the programs.
+    println!("cargo:rustc-link-search=native={}", out.display());
     let Ok(entries) = std::fs::read_dir(&bin) else {
         println!("cargo:warning=no FFmpeg DLLs in {}; run scripts\\get-ffmpeg.ps1", bin.display());
         return;
@@ -27,7 +30,7 @@ fn main() {
         let p = e.path();
         if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")) {
             println!("cargo:rerun-if-changed={}", p.display());
-            for dir in [profile.to_path_buf(), profile.join("deps"), profile.join("examples")] {
+            for dir in [out.clone(), profile.to_path_buf(), profile.join("deps"), profile.join("examples")] {
                 copy_if_newer(&p, &dir);
             }
         }
