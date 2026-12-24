@@ -771,14 +771,13 @@ impl LanternApp {
     }
 
     /// Close B and give A the whole budget again. B's cache is freed and its threads joined on a
-    /// background thread.
+    /// background thread. How they were shown (`ab`) stays for the next B.
     fn close_b(&mut self) {
         self.scope.source_b = false;
         self.playlist.mark_b(None);
         if let Some(b) = self.b.take() {
             let _ = std::thread::Builder::new().name("lantern-close-b".into()).spawn(move || drop(b));
         }
-        self.ab.mode = lantern_render::CompareMode::A;
         self.info_b = false;
         self.apply_budgets();
     }
