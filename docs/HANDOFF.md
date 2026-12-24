@@ -46,8 +46,8 @@ only, no GPL.
 | Marker undo | Snapshots of the whole marker list before each change (100 steps, typing in one marker is one step), per open media, not kept between runs |
 | Everything hidden (H) | Not remembered. Adding a marker only sets it and leaves the picture alone; warnings still show in the corner |
 | Settings | `settings.toml` is the user's; Lantern edits it only through the settings window, in place, comments kept. What Lantern remembers itself goes to `state.toml` |
-- **Padding is learnt, gaps are ranges.** A name without a leading zero does not say how its sequence is padded, so `SeqPattern` learns it from the folder's names; until then a frame is tried under both names. Missing frames are `lantern_core::Gaps` (runs): never list them one by one. Up to 4096 files whose numbers span a million or more, at least 1000 apart on average, are separate pictures (named by date and time), not a sequence; the thresholds are a guess.
-- **Damaged files fail their frame only.** The loader catches panics in decoders, and image readers take memory through `pixel_bytes` and `zeroed` (sides up to 65,536, pixels up to 4 GB).
+| Frame numbers | A name without a leading zero does not say how its sequence is padded, so `SeqPattern` learns it from the folder's names; until then a frame is tried under both names. Missing frames are `lantern_core::Gaps` (runs): never list them one by one. Up to 4096 files whose numbers span a million or more, at least 1000 apart on average, are separate pictures (named by date and time), not a sequence; the thresholds are a guess |
+| Damaged files | They fail their own frame only: the loader catches panics in decoders, and image readers take memory through `pixel_bytes` and `zeroed` (sides up to 65,536, pixels up to 4 GB) |
 
 ## 3. Working on it
 
