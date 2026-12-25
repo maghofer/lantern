@@ -42,13 +42,16 @@ Write-Host 'Installed, started and uninstalled.'
 
 # The update, as "Update now" does it once the new installer is on the disk (crates\lantern-app\src\install.rs).
 function Get-Installed {
-    @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Lantern' } | ForEach-Object { $_.DisplayVersion })
+    # Windows Installer lists it for the machine, although it is installed for one user.
+    $keys = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    @(Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Lantern' } | ForEach-Object { $_.DisplayVersion })
 }
 $newer = Join-Path $root 'dist\test\Lantern-99.0.0.msi'
 $other = Join-Path $env:LOCALAPPDATA 'Lantern elsewhere'
 $exe = Join-Path $other 'lantern.exe'
 Invoke-Msi '/i' $msi[0].FullName "INSTALLFOLDER=`"$other`""
-$version = Get-Installed
+$version = @(Get-Installed)
+if ($version.Count -ne 1) { throw "expected one Lantern in the list of programs, found $($version.Count)" }
 if (-not (Test-Path $exe)) { throw "Lantern was not installed in $other" }
 $old = Start-Process $exe -ArgumentList '--new-window' -PassThru
 Start-Sleep -Seconds 8
@@ -62,7 +65,7 @@ Copy-Item $newer $local
 Copy-Item $exe $helper
 Start-Process $helper -ArgumentList "--install-update $($old.Id) `"$local`" `"$exe`"" -WorkingDirectory $temp
 Start-Sleep -Seconds 5
-if ((Get-Installed) -ne $version) { throw 'the update did not wait for Lantern to close' }
+if ("$(Get-Installed)" -ne "$version") { throw 'the update did not wait for Lantern to close' }
 $old.Refresh()
 if ($old.HasExited) { throw 'Lantern was closed by the update' }
 $old.CloseMainWindow() | Out-Null

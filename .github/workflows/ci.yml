@@ -60,6 +60,8 @@ jobs:
       # Releases are built from nothing, not from a cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          cache-on-failure: true
       - name: Get FFmpeg
         shell: powershell
         run: scripts\get-ffmpeg.ps1
