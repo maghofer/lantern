@@ -208,7 +208,13 @@ pub fn helper(args: &[OsString]) {
         .status()
         .map_or(-1, |s| s.code().unwrap_or(-1));
     // In any case: a failed installation leaves the old Lantern in place.
-    if let Err(e) = std::process::Command::new(exe).env(RESULT_VAR, code.to_string()).spawn() {
+    let mut lantern = std::process::Command::new(exe);
+    lantern.env(RESULT_VAR, code.to_string());
+    // Not the helper's own folder, which the new Lantern deletes.
+    if let Some(dir) = Path::new(exe).parent() {
+        lantern.current_dir(dir);
+    }
+    if let Err(e) = lantern.spawn() {
         let why = failure(code).unwrap_or_default();
         crate::tell(&format!("Lantern could not be started after the update: {e}\n\n{why}"));
     }
