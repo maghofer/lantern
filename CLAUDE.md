@@ -2,9 +2,10 @@
 
 Fast Windows image-sequence player and QC tool for DPX film scans (Rust + wgpu + egui).
 
-**Read `docs/HANDOFF.md` first.** It holds the goals, decisions, architecture, measurements,
-known gaps and open questions. Add to it only decisions, measurements, gaps and open questions,
-not descriptions of features (the code has those).
+**Read `../HANDOFF.md` first, if it is there.** It lies next to the clone, not in this public
+repository: keep it out. It holds the goals, decisions, architecture, measurements, known gaps and
+open questions. Add to it only decisions, measurements, gaps and open questions, not descriptions of
+features (the code has those).
 
 - First time on a machine: `powershell -ExecutionPolicy Bypass -File scripts\get-ffmpeg.ps1`
   (Lantern's own LGPL build of FFmpeg into `third_party\`, git-ignored; `lantern-movie` needs it to build)

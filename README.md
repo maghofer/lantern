@@ -196,9 +196,6 @@ about 1 GB/s, so it plays in realtime once it is in RAM or on a fast local drive
 - No subtitles in DCPs, no OpenColorIO, and only the first part of multi-part EXR files.
 - Cintel raw colours have not yet been compared with DaVinci Resolve.
 
-[docs/HANDOFF.md](docs/HANDOFF.md) has the full list, along with the design decisions, architecture and
-measurements.
-
 ## Contributing
 
 Bug reports are welcome. For a file that won't open, please say which device or program wrote it. Only
