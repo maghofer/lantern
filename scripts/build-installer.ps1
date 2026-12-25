@@ -13,7 +13,7 @@
 #
 # -UpdateDir is the release folder the app looks in for newer versions, e.g. '\\server\share\Lantern'
 # (built in as the default of the update.folder setting); scripts\publish-release.ps1 puts releases
-# there. Without it the app never checks unless the setting names a folder.
+# there. Without it the app looks for newer versions on GitHub, unless the setting names a folder.
 #
 # The public installer is built by .github\workflows\ci.yml with this script, without -UpdateDir.
 

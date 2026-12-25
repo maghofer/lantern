@@ -4,7 +4,7 @@
 #
 # Copies dist\Lantern-<version>.msi into the folder and then replaces latest.toml there (written
 # under another name and renamed, so a Lantern reading it never sees half a file). Running Lanterns
-# that look in this folder offer the new version (15 s after start, then every
+# that look in this folder offer the new version (5 s after start, then every
 # 4 hours). Refuses a version that is not newer than the one already published.
 #
 # -Dir is the folder given to build-installer.ps1 as -UpdateDir, or a test folder.

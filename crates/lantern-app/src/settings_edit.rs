@@ -148,8 +148,8 @@ pub fn schema() -> Vec<Group> {
             f("markers.show_on_timeline", "Show markers on the timeline", "", Kind::Bool, Now, |s| Val::Bool(s.markers.show_on_timeline)),
         ]},
         Group { title: "Updates", fields: vec![
-            f("update.check", "Look for updates", "Checks the release folder in the background (15 s after start, then every 4 hours) and shows a new version in the bottom bar.", Kind::Bool, Restart, |s| Val::Bool(s.update.check)),
-            f("update.folder", "Release folder", "Empty: the folder this build was made for.", Kind::Folder, Restart, |s| Val::Text(s.update.folder.clone())),
+            f("update.check", "Look for updates at the start", "Asks GitHub once, a few seconds after the start, whether there is a newer version. Nothing is installed by itself.", Kind::Bool, Restart, |s| Val::Bool(s.update.check)),
+            f("update.folder", "Release folder", "For updates inside your own network: Lantern looks in this folder instead of on GitHub, also every 4 hours. Usually empty.", Kind::Folder, Restart, |s| Val::Text(s.update.folder.clone())),
         ]},
     ]
 }

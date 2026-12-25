@@ -33,6 +33,7 @@ only, no GPL.
 | Colour | Own pipeline applying a LUT (.cube/.3dl, 1D + 3D, in the shader); OCIO only ever as an optional backend baking into the same LUT textures |
 | FFmpeg | Our own build of an official release (`scripts/build-ffmpeg.sh`, made by GitHub, kept in a release `ffmpeg-<version>` with its complete source). Ready-made builds link some 50 more libraries into the DLLs, all of whose sources and notices would have to go with a public installer. Only dav1d (AV1) and zlib are linked in. Lost with the change: formats only outside libraries read (JPEG XL, AVS3, tracker music). Decoding speed against the ready-made build (synthetic 4K movies, 2026-12-24): equal for ProRes, DNxHR, H.264, HEVC and AV1, about 5% slower for JPEG 2000 (older compiler) |
 | Public installer | Built by GitHub from a tag, never on a PC (whose paths would end up in the exe), without an update folder. A release starts as a draft; a person publishes it. Not signed for now |
+| Update check | GitHub is asked once, 5 s after the start, and by "Check now" in the settings; `update.check = false` turns the first off. It only leads to the download page: installing from the internet by itself would need signed installers. The request goes through WinHTTP (delay-loaded), so no TLS packages. Releases count by their tag `v<version>`; those of FFmpeg are in the same list |
 | Cache | RAM + local SSD tier (raw file bytes, keyed by path + size + mtime) |
 | Instances | Single instance: a second launch hands the path over a named pipe (~5–15 ms); `--new-window` opts out |
 | Playback | Play always starts at once. "Show all frames" off (default): realtime, dropping frames; on: every frame, waiting on late ones |
@@ -80,10 +81,9 @@ only, no GPL.
   `dist\Lantern-<version>.msi` (per user, file types and Explorer entries). To release: raise
   `version` in `Cargo.toml`, commit, build the installer, then
   `scripts\publish-release.ps1 -Dir <folder> -Notes "…"` (copies the MSI to that release folder,
-  replaces `latest.toml`). The app checks `latest.toml`
-  on a detached low-priority thread 15 s after start and every 4 h, silently on any failure; the
-  folder is built in with `build-installer.ps1 -UpdateDir <folder>` (`LANTERN_UPDATE_DIR`); without it
-  Lantern never checks. The MSI found there is not signature-checked, so use only a trusted folder.
+  replaces `latest.toml`). Such a build checks `latest.toml` in that folder instead of GitHub, on a
+  detached low-priority thread 5 s after start and every 4 h, silently on any failure; the
+  folder is built in with `build-installer.ps1 -UpdateDir <folder>` (`LANTERN_UPDATE_DIR`). The MSI found there is not signature-checked, so use only a trusted folder.
 
 ## 4. Architecture
 

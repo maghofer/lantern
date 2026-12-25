@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-app"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "arboard",
  "eframe",
@@ -1213,6 +1213,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "serde",
+ "serde_json",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "windows-sys 0.61.2",
@@ -1221,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-audio"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "parking_lot 0.13.0",
  "windows",
@@ -1229,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-cache"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "lantern-core",
  "parking_lot 0.13.0",
@@ -1237,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-check"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "lantern-core",
  "lantern-io",
@@ -1246,11 +1247,11 @@ dependencies = [
 
 [[package]]
 name = "lantern-core"
-version = "0.3.5"
+version = "0.4.0"
 
 [[package]]
 name = "lantern-disc"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "lantern-core",
  "thiserror 2.0.21",
@@ -1258,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-diskcache"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "lantern-io",
  "parking_lot 0.13.0",
@@ -1266,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-io"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "exr",
  "image-webp",
@@ -1283,11 +1284,11 @@ dependencies = [
 
 [[package]]
 name = "lantern-lut"
-version = "0.3.5"
+version = "0.4.0"
 
 [[package]]
 name = "lantern-markers"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "lantern-core",
  "serde",
@@ -1297,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-media"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "lantern-audio",
  "lantern-cache",
@@ -1312,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-movie"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "lantern-core",
  "rsmpeg",
@@ -1321,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-render"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1334,7 +1335,7 @@ dependencies = [
 
 [[package]]
 name = "lantern-seq"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]

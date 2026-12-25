@@ -27,6 +27,11 @@ fn main() {
     embed_resources();
     println!("cargo:rerun-if-env-changed=FFMPEG_DLL_PATH");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc");
+    if msvc {
+        // Only the update check uses it, seconds after the start.
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:winhttp.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
     let Some(lib) = std::env::var_os("FFMPEG_DLL_PATH").filter(|_| msvc) else { return };
     let Ok(entries) = std::fs::read_dir(&lib) else { return };
     let mut any = false;
@@ -40,7 +45,6 @@ fn main() {
         }
     }
     if any {
-        println!("cargo:rustc-link-arg-bins=delayimp.lib");
         // Delay-loaded DLLs that nothing imports are fine; don't warn about them.
         println!("cargo:rustc-link-arg-bins=/IGNORE:4199");
     }

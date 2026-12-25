@@ -327,7 +327,7 @@ pub struct LanternApp {
     last_title: String,
     /// Problems the user should know about (e.g. a broken settings file), shown in the top bar.
     warnings: Vec<String>,
-    /// A newer version in the release folder, and installing it.
+    /// The check for a newer version, and installing it.
     updates: crate::update::Updates,
     /// Bottom left of the Open button: the update popup hangs from it.
     open_button_bottom: egui::Pos2,
@@ -488,6 +488,7 @@ impl LanternApp {
         let picker = app.browser.picker();
         app.markers.set_picker(picker.clone());
         app.settings_win.set_picker(picker);
+        app.settings_win.set_update_checker(app.updates.checker());
         app
     }
 

@@ -16,6 +16,7 @@ use egui::{RichText, Ui};
 use crate::keymap::{Action, Chord, Keymap};
 use crate::settings::{self, Settings};
 use crate::settings_edit::{self as edit, Apply, Field, Group, KeyEdit, Kind, Val};
+use crate::update::open_in_explorer;
 
 /// An edit is written once it has stood this long (dragging a value writes once).
 const WRITE_AFTER: Duration = Duration::from_millis(350);
@@ -55,6 +56,8 @@ pub struct SettingsWindow {
     rx: Receiver<Io>,
     /// The file dialog, for Browse….
     picker: Option<crate::open_browser::Picker>,
+    /// For Check now.
+    updates: Option<crate::update::Checker>,
 }
 
 fn file_path() -> Option<PathBuf> {
@@ -92,11 +95,16 @@ impl SettingsWindow {
             tx,
             rx,
             picker: None,
+            updates: None,
         }
     }
 
     pub fn set_picker(&mut self, picker: crate::open_browser::Picker) {
         self.picker = Some(picker);
+    }
+
+    pub fn set_update_checker(&mut self, checker: crate::update::Checker) {
+        self.updates = Some(checker);
     }
 
     pub fn is_open(&self) -> bool {
@@ -336,6 +344,11 @@ impl SettingsWindow {
                         for fi in fields {
                             self.field_row(ui, gi, fi);
                         }
+                        if title == "Updates"
+                            && let Some(c) = &self.updates
+                        {
+                            c.settings_row(ui);
+                        }
                     });
             }
             let ft_match = !filtering
@@ -573,8 +586,6 @@ impl SettingsWindow {
     }
 }
 
-const WEBSITE: &str = "https://github.com/maghofer/lantern";
-
 /// What Lantern is made with. The LGPL asks for the note on FFmpeg.
 fn about_page(ui: &mut Ui) {
     ui.label(format!("Lantern {}, MIT or Apache 2.0 licence, at your option.", crate::update::VERSION));
@@ -584,8 +595,9 @@ fn about_page(ui: &mut Ui) {
     );
     ui.label("Lantern also uses many Rust packages and the fonts Ubuntu Light and Hack. The installer puts all licence texts in the \"licenses\" folder next to the program.");
     ui.horizontal(|ui| {
-        if ui.button("Website").on_hover_text(WEBSITE).clicked() {
-            open_in_explorer(WEBSITE.as_ref());
+        let website = format!("https://github.com/{}", crate::update::REPOSITORY);
+        if ui.button("Website").on_hover_text(&website).clicked() {
+            open_in_explorer(website.as_ref());
         }
         // Only an installed Lantern has the folder. Asked only while this part is open.
         if let Some(dir) = licenses_dir()
@@ -600,11 +612,6 @@ fn about_page(ui: &mut Ui) {
 fn licenses_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| Some(std::env::current_exe().ok()?.with_file_name("licenses")).filter(|d| d.is_dir())).clone()
-}
-
-/// A folder in Explorer, or a web address in the browser.
-fn open_in_explorer(what: &std::ffi::OsStr) {
-    let _ = std::process::Command::new("explorer.exe").arg(what).spawn();
 }
 
 fn open_in_editor() {

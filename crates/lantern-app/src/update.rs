@@ -1,6 +1,12 @@
-//! In-house updates from a release folder on a share (`update.folder`).
+//! The check for a newer Lantern.
 //!
-//! The folder holds the MSIs and `latest.toml`:
+//! It looks in one of two places ([`Source`]): at the releases on GitHub, or, when a release folder
+//! is set (`update.folder`, or built in with `scripts\build-installer.ps1 -UpdateDir`), only there.
+//!
+//! GitHub is asked once, [`FIRST_CHECK`] after the window is up. The popup then leads to the
+//! download page; Lantern downloads and installs nothing from there by itself.
+//!
+//! A release folder is for updates inside one's own network. It holds the MSIs and `latest.toml`:
 //!
 //! ```toml
 //! version = "0.2.0"
@@ -8,25 +14,30 @@
 //! notes = """What changed."""
 //! ```
 //!
-//! One detached thread reads `latest.toml` [`FIRST_CHECK`] after the window is up and then every
-//! [`RECHECK`]. Nothing waits on it: an unreachable share may hang the read for half a minute,
-//! which only that thread sees, and every failure is ignored. When a newer version is there, a
-//! small popup under the Open button offers it (dismissed, it comes back with the next check that
-//! finds it) and the bottom bar keeps a quiet note; installing copies the MSI to `%TEMP%`, starts a
-//! hidden helper that waits for this process to end, runs the MSI (per-user, passive) and starts
-//! Lantern again.
+//! It is read again every [`RECHECK`]. Installing copies the MSI to `%TEMP%`, starts a hidden helper
+//! that waits for this process to end, runs the MSI (per-user, passive) and starts Lantern again.
+//!
+//! Every check runs on a thread of its own and nothing waits for it. The one at the start is silent
+//! when it fails (`update.check = false` turns it off); "Check now" in the settings works either way
+//! and says what came of it. A newer version shows in a small popup under the Open button (dismissed,
+//! it comes back with the next check that finds it) and as a quiet note in the bottom bar.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use egui::{Color32, RichText, Sense, Ui};
 use serde::Deserialize;
 
-/// Long enough that the check never competes with start-up and the first reads.
-const FIRST_CHECK: Duration = Duration::from_secs(15);
-/// For windows left open all day.
+/// After the window is up, so that the check does not compete with the start and the first reads.
+const FIRST_CHECK: Duration = Duration::from_secs(5);
+/// The release folder again, for windows left open all day.
 const RECHECK: Duration = Duration::from_secs(4 * 3600);
+
+/// Where the public releases are.
+pub const REPOSITORY: &str = "maghofer/lantern";
+
+const GREEN: Color32 = Color32::from_rgb(110, 200, 120);
 
 /// The running version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -50,8 +61,76 @@ struct Manifest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Available {
     pub version: String,
-    pub msi: PathBuf,
+    pub get: Get,
     pub notes: String,
+}
+
+/// How to get it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Get {
+    /// An installer in the release folder: Lantern runs it.
+    Msi(PathBuf),
+    /// The page to download it from, for the browser.
+    Page(String),
+}
+
+/// Where to look.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    GitHub,
+    Folder(PathBuf),
+}
+
+impl Source {
+    /// The folder set, else the one built in, else GitHub.
+    pub fn new(folder: &str) -> Source {
+        match [folder.trim(), DEFAULT_FOLDER].into_iter().find(|f| !f.is_empty()) {
+            Some(f) => Source::Folder(f.into()),
+            None => Source::GitHub,
+        }
+    }
+
+    /// Look now (blocks): what is newer than this version, if anything.
+    fn look(&self) -> Result<Option<Available>, String> {
+        match self {
+            Source::GitHub => {
+                let body = crate::http::get("api.github.com", &format!("/repos/{REPOSITORY}/releases?per_page=20"), 4 << 20)?;
+                let version = newest_release(&body, REPOSITORY)?;
+                Ok(newer(VERSION, &version).then(|| Available {
+                    get: Get::Page(format!("https://github.com/{REPOSITORY}/releases/tag/v{version}")),
+                    version,
+                    notes: String::new(),
+                }))
+            }
+            Source::Folder(dir) => {
+                let file = dir.join("latest.toml");
+                let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+                Ok(offer(dir, &text, VERSION))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+/// The newest version among the releases GitHub lists (JSON). Only tags `v1.2.3` are Lantern: the
+/// FFmpeg it is built with has releases there too.
+pub fn newest_release(json: &[u8], repository: &str) -> Result<String, String> {
+    let all: Vec<Release> = serde_json::from_slice(json).map_err(|_| format!("could not read the list of releases of {repository}"))?;
+    all.iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| r.tag_name.strip_prefix('v'))
+        .filter_map(parse_version)
+        .max()
+        .map(|(a, b, c)| format!("{a}.{b}.{c}"))
+        .ok_or_else(|| "there is no release on GitHub yet".into())
 }
 
 /// `major.minor.patch`; anything else is not a version.
@@ -73,7 +152,7 @@ fn offer(folder: &Path, text: &str, current: &str) -> Option<Available> {
     if m.msi.is_empty() || m.msi.contains(['\\', '/', ':']) || !newer(current, &m.version) {
         return None;
     }
-    Some(Available { version: m.version.trim().to_string(), msi: folder.join(&m.msi), notes: m.notes.trim().to_string() })
+    Some(Available { version: m.version.trim().to_string(), get: Get::Msi(folder.join(&m.msi)), notes: m.notes.trim().to_string() })
 }
 
 enum Install {
@@ -85,11 +164,97 @@ enum Install {
 
 /// The update found and the number of the check that found it (each check counts, so a
 /// dismissed popup comes back with the next one).
-type Found = Option<(Available, u64)>;
+/// The last part: asked for in the settings window.
+type Found = Option<(Available, u64, bool)>;
+
+/// What the checks have found so far, shared by their threads, the popup and the settings window.
+#[derive(Default)]
+struct Checks {
+    running: bool,
+    /// How many have ended.
+    count: u64,
+    found: Found,
+    /// Why the last one failed.
+    error: Option<String>,
+}
+
+/// Starts checks and shows how the last one went.
+#[derive(Clone)]
+pub struct Checker {
+    source: Arc<Source>,
+    checks: Arc<Mutex<Checks>>,
+    ctx: egui::Context,
+}
+
+impl Checker {
+    fn lock(&self) -> MutexGuard<'_, Checks> {
+        // Held for a moment only, never while looking.
+        self.checks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One check, on this thread. Does nothing while another one runs.
+    fn run(&self, by_hand: bool) {
+        if std::mem::replace(&mut self.lock().running, true) {
+            return;
+        }
+        let r = self.source.look();
+        crate::trace_msg(&format!("update check: {r:?}"));
+        self.lock().ended(r, by_hand);
+        self.ctx.request_repaint();
+    }
+
+    fn check_now(&self) {
+        let c = self.clone();
+        let _ = std::thread::Builder::new().name("update-check-now".into()).spawn(move || c.run(true));
+    }
+
+    /// The row in the settings: "Check now", and what came of the last check.
+    pub fn settings_row(&self, ui: &mut Ui) {
+        let (running, count, found, error) = {
+            let c = self.lock();
+            (c.running, c.count, c.found.clone(), c.error.clone())
+        };
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!running, egui::Button::new("Check now")).clicked() {
+                self.check_now();
+            }
+            if running {
+                ui.spinner();
+                ui.label("Looking for a newer version…");
+            } else if let Some(e) = error {
+                ui.colored_label(crate::theme::ERROR_TEXT, format!("Could not check: {e}."));
+            } else if let Some((a, ..)) = found {
+                ui.colored_label(GREEN, format!("Lantern {} is available (this is {VERSION}).", a.version));
+                if let Get::Page(url) = &a.get
+                    && ui.button("Download page").on_hover_text(url).clicked()
+                {
+                    open_in_explorer(url.as_ref());
+                }
+            } else if count > 0 {
+                ui.label(format!("Lantern {VERSION} is the newest version."));
+            }
+        });
+    }
+}
+
+impl Checks {
+    fn ended(&mut self, r: Result<Option<Available>, String>, by_hand: bool) {
+        self.running = false;
+        self.count += 1;
+        match r {
+            Ok(found) => {
+                self.found = found.map(|a| (a, self.count, by_hand));
+                self.error = None;
+            }
+            // What an earlier check found is still there.
+            Err(e) => self.error = Some(e),
+        }
+    }
+}
 
 /// The update state the UI keeps.
 pub struct Updates {
-    found: Arc<Mutex<Found>>,
+    checker: Checker,
     /// The check whose popup was dismissed.
     dismissed: Option<u64>,
     window_open: bool,
@@ -100,64 +265,64 @@ pub struct Updates {
 }
 
 impl Updates {
-    /// Starts checking `folder` (empty: never). Returns at once; no I/O on this thread.
-    pub fn start(folder: &str, ctx: &egui::Context) -> Updates {
-        let found: Arc<Mutex<Found>> = Arc::default();
-        let folder = folder.trim();
-        if !folder.is_empty() {
-            let folder = PathBuf::from(folder);
-            let (found, ctx) = (found.clone(), ctx.clone());
+    /// Will look in `source`; by itself only if `automatic`. Returns at once; no I/O on this thread.
+    pub fn start(source: Source, automatic: bool, ctx: &egui::Context) -> Updates {
+        let checker = Checker { source: Arc::new(source), checks: Arc::default(), ctx: ctx.clone() };
+        if automatic {
+            let c = checker.clone();
             let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
                 lower_priority();
                 std::thread::sleep(FIRST_CHECK);
-                let mut check = 0u64;
-                loop {
-                    check += 1;
-                    let text = std::fs::read_to_string(folder.join("latest.toml"));
-                    crate::trace_msg(&format!("update check: {}", if text.is_ok() { "read latest.toml" } else { "no release folder" }));
-                    if let Some(a) = text.ok().and_then(|t| offer(&folder, &t, VERSION)) {
-                        *found.lock().unwrap_or_else(|e| e.into_inner()) = Some((a, check));
-                        ctx.request_repaint();
+                c.run(false);
+                if matches!(*c.source, Source::Folder(_)) {
+                    loop {
+                        std::thread::sleep(RECHECK);
+                        c.run(false);
                     }
-                    std::thread::sleep(RECHECK);
                 }
             });
         }
-        Updates { found, dismissed: None, window_open: false, anchor: egui::Pos2::ZERO, install: Install::Idle, install_rx: None }
+        Updates { checker, dismissed: None, window_open: false, anchor: egui::Pos2::ZERO, install: Install::Idle, install_rx: None }
+    }
+
+    /// For the settings window.
+    pub fn checker(&self) -> Checker {
+        self.checker.clone()
     }
 
     /// The update found, if any, and the check that found it. Never blocks: a check holding the
     /// lock just shows nothing this frame.
     fn found(&self) -> Found {
-        self.found.try_lock().ok()?.clone()
+        self.checker.checks.try_lock().ok()?.found.clone()
     }
 
     fn available(&self) -> Option<Available> {
-        self.found().map(|(a, _)| a)
+        self.found().map(|(a, ..)| a)
     }
 
-    fn start_install(&mut self, a: &Available, ctx: &egui::Context) {
+    fn start_install(&mut self, msi: &Path, ctx: &egui::Context) {
         if matches!(self.install, Install::Idle) {
             self.install = Install::Copying;
-            self.install_rx = Some(install(a.msi.clone(), ctx.clone()));
+            self.install_rx = Some(install(msi.to_path_buf(), ctx.clone()));
         }
     }
 
     /// The popup: top left of the viewer, just under the Open button (`at` is its bottom left).
-    /// Update installs at once; dismissing hides it until the next check finds the update again.
+    /// Update installs at once (or opens the download page); dismissing hides it until the next check finds the update again.
     pub fn popup(&mut self, ctx: &egui::Context, at: egui::Pos2) {
-        let Some((a, check)) = self.found() else { return };
+        let Some((a, check, by_hand)) = self.found() else { return };
         let installing = !matches!(self.install, Install::Idle);
         self.anchor = at + egui::vec2(0.0, 6.0);
         // The details window stands in for it while open.
-        if (self.dismissed == Some(check) && !installing) || self.window_open {
+        // The settings window offers the download page itself, but not the install.
+        let said = by_hand && matches!(a.get, Get::Page(_));
+        if ((said || self.dismissed == Some(check)) && !installing) || self.window_open {
             return;
         }
-        let green = Color32::from_rgb(110, 200, 120);
         egui::Area::new(egui::Id::unique("lantern-update-popup")).order(egui::Order::Middle).fixed_pos(self.anchor).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0, green.gamma_multiply(0.6))).show(ui, |ui| {
+            egui::Frame::popup(ui.style()).stroke(egui::Stroke::new(1.0, GREEN.gamma_multiply(0.6))).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Lantern {} is available", a.version)).color(green).strong());
+                    ui.label(RichText::new(format!("Lantern {} is available", a.version)).color(GREEN).strong());
                     ui.label(RichText::new(format!("(this is {VERSION})")).weak());
                 });
                 ui.add_space(4.0);
@@ -167,8 +332,18 @@ impl Updates {
                         ui.label("Copying the installer…");
                         return;
                     }
-                    if ui.button("Update now").on_hover_text("Lantern closes, installs the new version and starts again").clicked() {
-                        self.start_install(&a, ctx);
+                    match &a.get {
+                        Get::Msi(msi) => {
+                            if ui.button("Update now").on_hover_text("Lantern closes, installs the new version and starts again").clicked() {
+                                self.start_install(msi, ctx);
+                            }
+                        }
+                        Get::Page(url) => {
+                            if ui.button("Download page").on_hover_text(url).clicked() {
+                                open_in_explorer(url.as_ref());
+                                self.dismissed = Some(check);
+                            }
+                        }
                     }
                     if !a.notes.is_empty() && ui.button("What's new").clicked() {
                         self.window_open = true;
@@ -189,7 +364,7 @@ impl Updates {
             Install::Idle => format!("Update: Lantern {}", a.version),
             Install::Copying | Install::Started => format!("Update: copying Lantern {}…", a.version),
         };
-        let label = ui.colored_label(Color32::from_rgb(110, 200, 120), text);
+        let label = ui.colored_label(GREEN, text);
         if label.interact(Sense::click()).on_hover_text("A new version of Lantern is available: click for details").clicked() {
             self.window_open = true;
         }
@@ -219,7 +394,7 @@ impl Updates {
         if !self.window_open {
             return (err, close);
         }
-        let Some((a, check)) = self.found() else {
+        let Some((a, check, _)) = self.found() else {
             self.window_open = false;
             return (err, close);
         };
@@ -234,8 +409,18 @@ impl Updates {
             ui.add_space(8.0);
             ui.horizontal(|ui| match self.install {
                 Install::Idle => {
-                    if ui.button("Install and restart").on_hover_text("Lantern closes, installs the new version and starts again").clicked() {
-                        self.start_install(&a, ctx);
+                    match &a.get {
+                        Get::Msi(msi) => {
+                            if ui.button("Install and restart").on_hover_text("Lantern closes, installs the new version and starts again").clicked() {
+                                self.start_install(msi, ctx);
+                            }
+                        }
+                        Get::Page(url) => {
+                            if ui.button("Download page").on_hover_text(url).clicked() {
+                                open_in_explorer(url.as_ref());
+                                later = true;
+                            }
+                        }
                     }
                     if ui.button("Later").clicked() {
                         later = true;
@@ -277,6 +462,11 @@ fn copy_and_start(msi: &Path) -> Result<(), String> {
     std::fs::copy(msi, &local).map_err(|e| format!("cannot copy {}: {e}", msi.display()))?;
     let exe = std::env::current_exe().map_err(|e| format!("cannot find lantern.exe: {e}"))?;
     start_helper(&local, &exe)
+}
+
+/// A folder in Explorer, or a web address in the browser.
+pub fn open_in_explorer(what: &std::ffi::OsStr) {
+    let _ = std::process::Command::new("explorer.exe").arg(what).spawn();
 }
 
 /// A single-quoted PowerShell string.
@@ -342,13 +532,49 @@ mod tests {
         let text = "version = \"0.2.0\"\nmsi = \"Lantern-0.2.0.msi\"\nnotes = \"\"\"\nFaster.\n\"\"\"\n";
         let a = offer(dir, text, "0.1.0").unwrap();
         assert_eq!(a.version, "0.2.0");
-        assert_eq!(a.msi, dir.join("Lantern-0.2.0.msi"));
+        assert_eq!(a.get, Get::Msi(dir.join("Lantern-0.2.0.msi")));
         assert_eq!(a.notes, "Faster.");
         assert!(offer(dir, text, "0.2.0").is_none(), "same version");
         assert!(offer(dir, "version = \"0.2.0\"\nmsi = \"Lantern-0.2.0.msi\"", "0.1.0").is_some(), "notes are optional");
         assert!(offer(dir, "version = \"0.2.0\"\nmsi = '..\\evil.msi'", "0.1.0").is_none(), "only a file in the folder");
         assert!(offer(dir, "version = \"0.2.0\"", "0.1.0").is_none(), "no msi");
         assert!(offer(dir, "not toml", "0.1.0").is_none());
+    }
+
+    #[test]
+    fn releases_on_github() {
+        let of = |tags: &str| newest_release(tags.as_bytes(), "a/b");
+        let list = r#"[{"tag_name":"ffmpeg-9.1.0-1","draft":false,"prerelease":false,"assets":[]},
+            {"tag_name":"v0.9.2","draft":false,"prerelease":false},
+            {"tag_name":"v0.10.0","draft":false,"prerelease":false},
+            {"tag_name":"v0.11.0","draft":false,"prerelease":true},
+            {"tag_name":"v0.12.0","draft":true,"prerelease":false},
+            {"tag_name":"v0.13.0-beta","draft":false,"prerelease":false}]"#;
+        assert_eq!(of(list), Ok("0.10.0".into()));
+        assert!(of("[]").is_err());
+        assert!(of(r#"[{"tag_name":"ffmpeg-9.1.0-1"}]"#).is_err(), "not a Lantern release");
+        assert!(of(r#"{"message":"Not Found"}"#).is_err());
+        assert!(of("<html>").is_err(), "a sign-in page of some network");
+    }
+
+    #[test]
+    fn a_folder_goes_before_github() {
+        assert_eq!(Source::new(r" \\server\share "), Source::Folder(r"\\server\share".into()));
+        if DEFAULT_FOLDER.is_empty() {
+            assert_eq!(Source::new(" "), Source::GitHub);
+        }
+    }
+
+    #[test]
+    fn a_failed_check_keeps_what_was_found() {
+        let a = Available { version: "9.0.0".into(), get: Get::Page("https://example.org".into()), notes: String::new() };
+        let mut c = Checks { running: true, ..Checks::default() };
+        c.ended(Ok(Some(a.clone())), false);
+        assert!(!c.running);
+        c.ended(Err("no connection".into()), true);
+        assert_eq!((c.found.clone(), c.error.is_some()), (Some((a, 1, false)), true));
+        c.ended(Ok(None), true);
+        assert_eq!((c.found, c.error, c.count), (None, None, 3));
     }
 
     #[test]

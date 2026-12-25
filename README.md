@@ -167,8 +167,10 @@ and drag with the right button to step through frames.
 Settings are under Ctrl+, and in `%APPDATA%\Lantern\settings.toml`, which explains every option. All
 keys can be changed there. If you are used to the keys of earlier versions, set the key map to "classic".
 
-Lantern contains no telemetry. The only thing it looks up by itself is whether there is a newer version,
-and you can turn that off in the settings. For now, that check only looks in a release folder you set.
+Lantern contains no telemetry. The only thing it looks up by itself is whether there is a newer version:
+it asks GitHub once, a few seconds after the start, and shows a small note if there is one. You can turn
+that off in the settings and use "Check now" there instead. Lantern never installs anything from the
+internet by itself.
 
 ## Speed
 

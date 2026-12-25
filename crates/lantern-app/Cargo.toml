@@ -25,6 +25,7 @@ egui.workspace = true
 egui-wgpu.workspace = true
 rfd.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 raw-window-handle = "0.6"
 log = "0.4"
@@ -37,6 +38,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_WNet",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

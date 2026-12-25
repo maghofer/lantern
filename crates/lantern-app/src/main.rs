@@ -10,6 +10,7 @@ mod dock;
 mod compare;
 mod filetypes;
 mod goto;
+mod http;
 mod markers;
 mod scopes;
 mod diff;
@@ -243,8 +244,8 @@ fn main() -> eframe::Result {
             cc.egui_ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(6).unwrap());
             let _ = window.set((cc.egui_ctx.clone(), native_window(cc)));
             luts.set_repaint(cc.egui_ctx.clone());
-            // A detached thread that waits before its first look at the release folder.
-            let updates = update::Updates::start(&settings.update.folder().unwrap_or_default(), &cc.egui_ctx);
+            // A detached thread that waits before its first look.
+            let updates = update::Updates::start(update::Source::new(&settings.update.folder), settings.update.check, &cc.egui_ctx);
             let start = app::Startup {
                 loader,
                 disk,

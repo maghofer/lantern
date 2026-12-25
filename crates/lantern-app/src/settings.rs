@@ -399,27 +399,19 @@ impl Default for MarkerSettings {
     }
 }
 
-/// In-house updates (`[update]`), see `update.rs`.
+/// The check for a newer version (`[update]`), see `update.rs`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UpdateSettings {
-    /// Look for a newer version in the release folder.
+    /// Look for a newer version after the start.
     pub check: bool,
-    /// The release folder; empty = the one this build was made for.
+    /// A release folder to look in instead of on GitHub; empty = the one this build was made for, if any.
     pub folder: String,
 }
 
 impl Default for UpdateSettings {
     fn default() -> Self {
         Self { check: true, folder: String::new() }
-    }
-}
-
-impl UpdateSettings {
-    /// The folder to check, if any.
-    pub fn folder(&self) -> Option<String> {
-        let f = if self.folder.trim().is_empty() { crate::update::DEFAULT_FOLDER } else { self.folder.trim() };
-        (self.check && !f.is_empty()).then(|| f.to_string())
     }
 }
 
@@ -596,9 +588,11 @@ when = "on-demand"
 level = "quick"
 
 [update]
-# Look for a newer Lantern in the release folder (a small file read in the background, 15 s
-# after start and every 4 hours; an unreachable folder is ignored). New versions show in the
-# bottom bar. Empty folder = the release folder this build was made for.
+# Ask GitHub once, a few seconds after the start, whether there is a newer Lantern. Nothing is sent
+# but the request itself, and nothing is installed. A newer version shows in a small popup and in the
+# bottom bar. false = never by itself; "Check now" in the settings window still works.
+# folder: for updates inside your own network. Lantern then looks in that folder instead (see
+# scripts/publish-release.ps1), also every 4 hours. Empty = the folder this build was made for, if any.
 check = true
 folder = ""
 
