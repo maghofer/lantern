@@ -3,8 +3,10 @@
 //! It looks in one of two places ([`Source`]): at the releases on GitHub, or, when a release folder
 //! is set (`update.folder`, or built in with `scripts\build-installer.ps1 -UpdateDir`), only there.
 //!
-//! GitHub is asked once, [`FIRST_CHECK`] after the window is up. The popup then leads to the
-//! download page; Lantern downloads and installs nothing from there by itself.
+//! GitHub is asked once, [`FIRST_CHECK`] after the window is up. "Update now" downloads the installer
+//! of that release, checks it against the size and SHA-256 GitHub lists for it, and installs it (see
+//! `install.rs`). Nothing is downloaded before that click. A Lantern that was not installed (built
+//! from source, copied) gets a button for the download page instead.
 //!
 //! A release folder is for updates inside one's own network. It holds the MSIs and `latest.toml`:
 //!
@@ -14,8 +16,7 @@
 //! notes = """What changed."""
 //! ```
 //!
-//! It is read again every [`RECHECK`]. Installing copies the MSI to `%TEMP%`, starts a hidden helper
-//! that waits for this process to end, runs the MSI (per-user, passive) and starts Lantern again.
+//! It is read again every [`RECHECK`].
 //!
 //! Every check runs on a thread of its own and nothing waits for it. The one at the start is silent
 //! when it fails (`update.check = false` turns it off); "Check now" in the settings works either way
@@ -23,11 +24,14 @@
 //! it comes back with the next check that finds it) and as a quiet note in the bottom bar.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use egui::{Color32, RichText, Sense, Ui};
 use serde::Deserialize;
+
+use crate::install::{Download, Progress};
 
 /// After the window is up, so that the check does not compete with the start and the first reads.
 const FIRST_CHECK: Duration = Duration::from_secs(5);
@@ -70,8 +74,25 @@ pub struct Available {
 pub enum Get {
     /// An installer in the release folder: Lantern runs it.
     Msi(PathBuf),
-    /// The page to download it from, for the browser.
+    /// The installer of a release on GitHub, and the page of that release: Lantern downloads it and runs it.
+    Download(Download, String),
+    /// Only the page to download it from, for the browser.
     Page(String),
+}
+
+impl Get {
+    /// The release's page on GitHub.
+    fn page(&self) -> Option<&str> {
+        match self {
+            Get::Msi(_) => None,
+            Get::Download(_, page) | Get::Page(page) => Some(page),
+        }
+    }
+
+    /// Whether Lantern can install it itself.
+    fn installs(&self) -> bool {
+        !matches!(self, Get::Page(_))
+    }
 }
 
 /// Where to look.
@@ -94,12 +115,15 @@ impl Source {
     fn look(&self) -> Result<Option<Available>, String> {
         match self {
             Source::GitHub => {
-                let body = crate::http::get("api.github.com", &format!("/repos/{REPOSITORY}/releases?per_page=20"), 4 << 20)?;
-                let version = newest_release(&body, REPOSITORY)?;
-                Ok(newer(VERSION, &version).then(|| Available {
-                    get: Get::Page(format!("https://github.com/{REPOSITORY}/releases/tag/v{version}")),
-                    version,
-                    notes: String::new(),
+                let body = crate::http::get("api.github.com", &format!("/repos/{REPOSITORY}/releases?per_page=20"), 4 << 20, &mut |_| true)?;
+                let r = newest_release(&body, REPOSITORY)?;
+                Ok(newer(VERSION, &r.version).then(|| {
+                    let page = format!("https://github.com/{REPOSITORY}/releases/tag/v{}", r.version);
+                    let get = match r.installer {
+                        Some(d) if crate::install::installed_here() => Get::Download(d, page),
+                        _ => Get::Page(page),
+                    };
+                    Available { version: r.version, get, notes: String::new() }
                 }))
             }
             Source::Folder(dir) => {
@@ -118,18 +142,53 @@ struct Release {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
 }
+
+/// A file of a release.
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    size: u64,
+    /// GitHub computes it when the file is uploaded.
+    digest: Option<String>,
+}
+
+/// The newest release of Lantern.
+#[derive(Debug, PartialEq)]
+pub struct Newest {
+    pub version: String,
+    /// Its installer, if it is there with a checksum.
+    pub installer: Option<Download>,
+}
+
+/// More than any installer of Lantern will have; the download is held in memory until it is checked.
+const MAX_INSTALLER: u64 = 500 << 20;
 
 /// The newest version among the releases GitHub lists (JSON). Only tags `v1.2.3` are Lantern: the
 /// FFmpeg it is built with has releases there too.
-pub fn newest_release(json: &[u8], repository: &str) -> Result<String, String> {
+pub fn newest_release(json: &[u8], repository: &str) -> Result<Newest, String> {
     let all: Vec<Release> = serde_json::from_slice(json).map_err(|_| format!("could not read the list of releases of {repository}"))?;
     all.iter()
         .filter(|r| !r.draft && !r.prerelease)
-        .filter_map(|r| r.tag_name.strip_prefix('v'))
-        .filter_map(parse_version)
-        .max()
-        .map(|(a, b, c)| format!("{a}.{b}.{c}"))
+        .filter_map(|r| Some((parse_version(r.tag_name.strip_prefix('v')?)?, r)))
+        .max_by_key(|(v, _)| *v)
+        .map(|((a, b, c), r)| {
+            let version = format!("{a}.{b}.{c}");
+            let file = format!("Lantern-{version}.msi");
+            let installer = r.assets.iter().find(|f| f.name == file && (1..=MAX_INSTALLER).contains(&f.size)).and_then(|f| {
+                Some(Download {
+                    host: "github.com".into(),
+                    // Built here, not taken from the answer.
+                    path: format!("/{repository}/releases/download/{}/{file}", r.tag_name),
+                    file,
+                    size: f.size,
+                    sha256: crate::install::parse_digest(f.digest.as_deref()?)?,
+                })
+            });
+            Newest { version, installer }
+        })
         .ok_or_else(|| "there is no release on GitHub yet".into())
 }
 
@@ -157,7 +216,8 @@ fn offer(folder: &Path, text: &str, current: &str) -> Option<Available> {
 
 enum Install {
     Idle,
-    Copying,
+    /// The installer is on its way to this PC.
+    Getting(Arc<Progress>),
     /// The helper is running; the window closes.
     Started,
 }
@@ -176,6 +236,8 @@ struct Checks {
     found: Found,
     /// Why the last one failed.
     error: Option<String>,
+    /// "Update now" was clicked in the settings window.
+    install: bool,
 }
 
 /// Starts checks and shows how the last one went.
@@ -225,16 +287,27 @@ impl Checker {
                 ui.colored_label(crate::theme::ERROR_TEXT, format!("Could not check: {e}."));
             } else if let Some((a, ..)) = found {
                 ui.colored_label(GREEN, format!("Lantern {} is available (this is {VERSION}).", a.version));
-                if let Get::Page(url) = &a.get
-                    && ui.button("Download page").on_hover_text(url).clicked()
-                {
-                    open_in_explorer(url.as_ref());
+                if a.get.installs() && ui.button("Update now").on_hover_text(UPDATE_HINT).clicked() {
+                    self.lock().install = true;
                 }
+                download_page(ui, &a.get);
             } else if count > 0 {
                 ui.label(format!("Lantern {VERSION} is the newest version."));
             }
         });
     }
+}
+
+const UPDATE_HINT: &str = "Lantern closes, installs the new version and starts again";
+
+/// A button for the release's page, if it has one. Returns whether it was clicked.
+fn download_page(ui: &mut Ui, get: &Get) -> bool {
+    let Some(url) = get.page() else { return false };
+    let clicked = ui.button("Download page").on_hover_text(url).clicked();
+    if clicked {
+        open_in_explorer(url.as_ref());
+    }
+    clicked
 }
 
 impl Checks {
@@ -261,7 +334,7 @@ pub struct Updates {
     /// Where the popup goes (under the Open button); the details window opens there too.
     anchor: egui::Pos2,
     install: Install,
-    install_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    install_rx: Option<std::sync::mpsc::Receiver<Result<bool, String>>>,
 }
 
 impl Updates {
@@ -300,23 +373,60 @@ impl Updates {
         self.found().map(|(a, ..)| a)
     }
 
-    fn start_install(&mut self, msi: &Path, ctx: &egui::Context) {
-        if matches!(self.install, Install::Idle) {
-            self.install = Install::Copying;
-            self.install_rx = Some(install(msi.to_path_buf(), ctx.clone()));
+    /// Gets the installer on a thread of its own; `show` closes the window once it is ready to run.
+    fn start_install(&mut self, get: &Get, ctx: &egui::Context) {
+        if !matches!(self.install, Install::Idle) || !get.installs() {
+            return;
+        }
+        let progress = Arc::new(Progress::default());
+        self.install = Install::Getting(progress.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.install_rx = Some(rx);
+        let (get, ctx) = (get.clone(), ctx.clone());
+        let _ = std::thread::Builder::new().name("update-install".into()).spawn(move || {
+            let r = match &get {
+                Get::Msi(msi) => crate::install::copy(msi),
+                Get::Download(d, _) => crate::install::download(d, &progress, || ctx.request_repaint()),
+                Get::Page(_) => Ok(false),
+            };
+            crate::trace_msg(&format!("update install: {r:?}"));
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+    }
+
+    /// How the install is going, in a few words.
+    fn install_text(&self, a: &Available) -> String {
+        match (&self.install, &a.get) {
+            (Install::Getting(p), Get::Download(d, _)) => {
+                let percent = p.done.load(Ordering::Relaxed) * 100 / d.size.max(1);
+                format!("Downloading Lantern {}: {percent}%", a.version)
+            }
+            (Install::Getting(_), _) => format!("Copying Lantern {}…", a.version),
+            _ => format!("Installing Lantern {}…", a.version),
+        }
+    }
+
+    /// The same with a spinner, and Cancel while it downloads.
+    fn install_row(&self, ui: &mut Ui, a: &Available) {
+        ui.spinner();
+        ui.label(self.install_text(a));
+        if let (Install::Getting(p), Get::Download(..)) = (&self.install, &a.get)
+            && ui.button("Cancel").clicked()
+        {
+            p.cancel.store(true, Ordering::Relaxed);
         }
     }
 
     /// The popup: top left of the viewer, just under the Open button (`at` is its bottom left).
-    /// Update installs at once (or opens the download page); dismissing hides it until the next check finds the update again.
+    /// "Update now" installs at once; dismissing hides it until the next check finds the update again.
     pub fn popup(&mut self, ctx: &egui::Context, at: egui::Pos2) {
         let Some((a, check, by_hand)) = self.found() else { return };
         let installing = !matches!(self.install, Install::Idle);
         self.anchor = at + egui::vec2(0.0, 6.0);
         // The details window stands in for it while open.
-        // The settings window offers the download page itself, but not the install.
-        let said = by_hand && matches!(a.get, Get::Page(_));
-        if ((said || self.dismissed == Some(check)) && !installing) || self.window_open {
+        // The settings window says and offers the same, right where it was asked for.
+        if ((by_hand || self.dismissed == Some(check)) && !installing) || self.window_open {
             return;
         }
         egui::Area::new(egui::Id::unique("lantern-update-popup")).order(egui::Order::Middle).fixed_pos(self.anchor).show(ctx, |ui| {
@@ -328,22 +438,15 @@ impl Updates {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if installing {
-                        ui.spinner();
-                        ui.label("Copying the installer…");
+                        self.install_row(ui, &a);
                         return;
                     }
-                    match &a.get {
-                        Get::Msi(msi) => {
-                            if ui.button("Update now").on_hover_text("Lantern closes, installs the new version and starts again").clicked() {
-                                self.start_install(msi, ctx);
-                            }
+                    if a.get.installs() {
+                        if ui.button("Update now").on_hover_text(UPDATE_HINT).clicked() {
+                            self.start_install(&a.get, ctx);
                         }
-                        Get::Page(url) => {
-                            if ui.button("Download page").on_hover_text(url).clicked() {
-                                open_in_explorer(url.as_ref());
-                                self.dismissed = Some(check);
-                            }
-                        }
+                    } else if download_page(ui, &a.get) {
+                        self.dismissed = Some(check);
                     }
                     if !a.notes.is_empty() && ui.button("What's new").clicked() {
                         self.window_open = true;
@@ -362,7 +465,7 @@ impl Updates {
         let Some(a) = self.available() else { return false };
         let text = match self.install {
             Install::Idle => format!("Update: Lantern {}", a.version),
-            Install::Copying | Install::Started => format!("Update: copying Lantern {}…", a.version),
+            _ => self.install_text(&a),
         };
         let label = ui.colored_label(GREEN, text);
         if label.interact(Sense::click()).on_hover_text("A new version of Lantern is available: click for details").clicked() {
@@ -381,15 +484,22 @@ impl Updates {
         {
             self.install_rx = None;
             match r {
-                Ok(()) => {
+                Ok(true) => {
                     self.install = Install::Started;
                     close = true;
                 }
+                // Cancelled.
+                Ok(false) => self.install = Install::Idle,
                 Err(e) => {
                     self.install = Install::Idle;
                     err = Some(format!("Update: {e}"));
                 }
             }
+        }
+        if std::mem::take(&mut self.checker.lock().install)
+            && let Some(a) = self.available()
+        {
+            self.start_install(&a.get, ctx);
         }
         if !self.window_open {
             return (err, close);
@@ -409,27 +519,15 @@ impl Updates {
             ui.add_space(8.0);
             ui.horizontal(|ui| match self.install {
                 Install::Idle => {
-                    match &a.get {
-                        Get::Msi(msi) => {
-                            if ui.button("Install and restart").on_hover_text("Lantern closes, installs the new version and starts again").clicked() {
-                                self.start_install(msi, ctx);
-                            }
-                        }
-                        Get::Page(url) => {
-                            if ui.button("Download page").on_hover_text(url).clicked() {
-                                open_in_explorer(url.as_ref());
-                                later = true;
-                            }
-                        }
+                    if a.get.installs() && ui.button("Update now").on_hover_text(UPDATE_HINT).clicked() {
+                        self.start_install(&a.get, ctx);
                     }
+                    later = download_page(ui, &a.get) && !a.get.installs();
                     if ui.button("Later").clicked() {
                         later = true;
                     }
                 }
-                Install::Copying | Install::Started => {
-                    ui.spinner();
-                    ui.label("Copying the installer…");
-                }
+                _ => self.install_row(ui, &a),
             });
         });
         if later {
@@ -441,63 +539,9 @@ impl Updates {
     }
 }
 
-/// Copies the MSI to `%TEMP%` and starts the helper that installs it once Lantern has exited.
-fn install(msi: PathBuf, ctx: egui::Context) -> std::sync::mpsc::Receiver<Result<(), String>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new().name("update-install".into()).spawn(move || {
-        let r = copy_and_start(&msi);
-        let _ = tx.send(r);
-        ctx.request_repaint();
-    });
-    rx
-}
-
-fn copy_and_start(msi: &Path) -> Result<(), String> {
-    let dir = std::env::temp_dir().join("Lantern-update");
-    // Earlier downloads are not needed any more.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let name = msi.file_name().ok_or("no installer name")?;
-    let local = dir.join(name);
-    std::fs::copy(msi, &local).map_err(|e| format!("cannot copy {}: {e}", msi.display()))?;
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find lantern.exe: {e}"))?;
-    start_helper(&local, &exe)
-}
-
 /// A folder in Explorer, or a web address in the browser.
 pub fn open_in_explorer(what: &std::ffi::OsStr) {
     let _ = std::process::Command::new("explorer.exe").arg(what).spawn();
-}
-
-/// A single-quoted PowerShell string.
-fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-#[cfg(windows)]
-fn start_helper(msi: &Path, exe: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    // msiexec's own command line wants the path in double quotes.
-    let args = ps_quote(&format!("/i \"{}\" /passive /norestart", msi.display()));
-    let script = format!(
-        "Wait-Process -Id {pid} -Timeout 60 -ErrorAction SilentlyContinue; \
-         Start-Process msiexec.exe -ArgumentList {args} -Wait; \
-         Start-Process -FilePath {exe}",
-        pid = std::process::id(),
-        exe = ps_quote(&exe.display().to_string()),
-    );
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("cannot start the installer: {e}"))
-}
-
-#[cfg(not(windows))]
-fn start_helper(_msi: &Path, _exe: &Path) -> Result<(), String> {
-    Err("updates install on Windows only".into())
 }
 
 fn lower_priority() {
@@ -543,7 +587,7 @@ mod tests {
 
     #[test]
     fn releases_on_github() {
-        let of = |tags: &str| newest_release(tags.as_bytes(), "a/b");
+        let of = |tags: &str| newest_release(tags.as_bytes(), "a/b").map(|r| r.version);
         let list = r#"[{"tag_name":"ffmpeg-9.1.0-1","draft":false,"prerelease":false,"assets":[]},
             {"tag_name":"v0.9.2","draft":false,"prerelease":false},
             {"tag_name":"v0.10.0","draft":false,"prerelease":false},
@@ -555,6 +599,29 @@ mod tests {
         assert!(of(r#"[{"tag_name":"ffmpeg-9.1.0-1"}]"#).is_err(), "not a Lantern release");
         assert!(of(r#"{"message":"Not Found"}"#).is_err());
         assert!(of("<html>").is_err(), "a sign-in page of some network");
+    }
+
+    #[test]
+    fn the_installer_of_a_release() {
+        let sum = "ab".repeat(32);
+        let of = |assets: &str| {
+            let list = format!(r#"[{{"tag_name":"v0.9.0","assets":[{{"name":"Lantern-0.9.0.msi","size":5,"digest":"sha256:{sum}"}}]}},{{"tag_name":"v0.10.0","assets":[{assets}]}}]"#);
+            let r = newest_release(list.as_bytes(), "a/b").unwrap();
+            assert_eq!(r.version, "0.10.0");
+            r.installer
+        };
+        let good = format!(r#"{{"name":"SHA256SUMS.txt","size":9,"digest":null}},{{"name":"Lantern-0.10.0.msi","size":7,"digest":"sha256:{sum}"}}"#);
+        let d = of(&good).unwrap();
+        assert_eq!((d.host.as_str(), d.path.as_str()), ("github.com", "/a/b/releases/download/v0.10.0/Lantern-0.10.0.msi"));
+        assert_eq!((d.file.as_str(), d.size, d.sha256), ("Lantern-0.10.0.msi", 7, [0xab; 32]));
+        // Without a checksum, or with another name or an odd size, only the page is offered.
+        assert_eq!(of(""), None);
+        assert_eq!(of(r#"{"name":"Lantern-0.10.0.msi","size":7,"digest":null}"#), None);
+        assert_eq!(of(r#"{"name":"Lantern-0.10.0.msi","size":7}"#), None);
+        assert_eq!(of(&good.replace("sha256:ab", "sha256:x")), None);
+        assert_eq!(of(&good.replace("Lantern-0.10.0", "Lantern-0.9.0")), None);
+        assert_eq!(of(&good.replace(":7,", ":0,")), None);
+        assert_eq!(of(&good.replace(":7,", ":9999999999,")), None);
     }
 
     #[test]
@@ -575,10 +642,5 @@ mod tests {
         assert_eq!((c.found.clone(), c.error.is_some()), (Some((a, 1, false)), true));
         c.ended(Ok(None), true);
         assert_eq!((c.found, c.error, c.count), (None, None, 3));
-    }
-
-    #[test]
-    fn powershell_quoting() {
-        assert_eq!(ps_quote(r"C:\Users\O'Neil\x.msi"), r"'C:\Users\O''Neil\x.msi'");
     }
 }

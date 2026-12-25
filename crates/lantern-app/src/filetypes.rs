@@ -104,6 +104,11 @@ fn delete_tree(path: &str) {
     unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(path).as_ptr()) };
 }
 
+/// The folder the installer put Lantern in (it writes this itself, see `installer/Lantern.wxs`).
+pub fn install_folder() -> Option<String> {
+    get(r"Software\Lantern", Some("InstallFolder"))
+}
+
 fn quoted(exe: &Path) -> String {
     format!("\"{}\"", exe.display())
 }

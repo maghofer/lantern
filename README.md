@@ -30,6 +30,10 @@ only, without administrator rights, and lets you choose which file types open in
 The installer is not signed yet, so Windows may show "Windows protected your PC". Click "More info",
 then "Run anyway". Each release lists the checksums of its files.
 
+Lantern looks for a newer version once, shortly after it starts, and tells you. "Update now" then
+downloads the installer, checks it, installs it and starts Lantern again. You can switch the look at
+the start off under Settings > Updates.
+
 ## Features
 
 ### Playback

@@ -68,8 +68,8 @@ jobs:
         run: scripts\get-wix.ps1
       - name: Build the installer
         shell: powershell
-        run: scripts\build-installer.ps1
-      - name: Install it, start Lantern, uninstall it
+        run: scripts\build-installer.ps1 -TestUpdate
+      - name: Install it, start Lantern, update it, uninstall it
         shell: powershell
         run: scripts\test-installer.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -112,4 +112,8 @@ jobs:
             echo "Movies are decoded by [FFmpeg](https://ffmpeg.org), licensed under the LGPL 2.1 or later. The source of"
             echo "its DLLs is in \`ffmpeg-$ffmpeg-source.tar.gz\`. All licence texts are installed with Lantern."
           } > notes.md
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::There is a release or draft for $TAG already. Delete it and run this job again."
+            exit 1
+          fi
           gh release create "$TAG" out/* --draft --verify-tag --title "Lantern ${TAG#v}" --notes-file notes.md

@@ -32,6 +32,11 @@
     <Property Id="ARPPRODUCTICON" Value="LanternIcon.ico" />
     <?endif?>
 
+    <!-- An update goes where the last installation went, also when that was not the usual folder. -->
+    <Property Id="INSTALLFOLDER">
+      <RegistrySearch Id="LastFolder" Root="HKCU" Key="Software\Lantern" Name="InstallFolder" Type="raw" />
+    </Property>
+
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsFolder" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="Lantern">
@@ -80,6 +85,8 @@
       <?foreach ext in $(MovExts)?>
       <RegistryValue Root="HKCU" Key="Software\Classes\.$(ext)\OpenWithProgids" Name="Lantern.Movie" Type="string" Value="" />
       <?endforeach?>
+      <!-- Lantern reads this too: only an installed Lantern updates itself (install.rs). -->
+      <RegistryValue Root="HKCU" Key="Software\Lantern" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
       <RegistryValue Root="HKCU" Key="Software\Lantern" Name="OpenWith" Type="integer" Value="1" KeyPath="yes" />
     </Component>
 

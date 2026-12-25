@@ -28,8 +28,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=FFMPEG_DLL_PATH");
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc");
     if msvc {
-        // Only the update check uses it, seconds after the start.
+        // Only updates use these, seconds after the start.
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:winhttp.dll");
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:bcrypt.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     let Some(lib) = std::env::var_os("FFMPEG_DLL_PATH").filter(|_| msvc) else { return };

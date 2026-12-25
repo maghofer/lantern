@@ -3,3 +3,7 @@
 [env]
 FFMPEG_DLL_PATH = { value = "third_party/ffmpeg-8.1.4-1/lib", relative = true }
 FFMPEG_BINDING_PATH = { value = "third_party/ffmpeg-8.1.4-1/binding.rs", relative = true }
+
+# The C runtime goes into lantern.exe: a new Windows does not have vcruntime140.dll.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -17,7 +17,9 @@
 #
 # The public installer is built by .github\workflows\ci.yml with this script, without -UpdateDir.
 
-param([switch]$NoBuild, [string]$UpdateDir = '')
+# -TestUpdate also builds the same program as version 99.0.0 in dist\test, for scripts\test-installer.ps1.
+
+param([switch]$NoBuild, [string]$UpdateDir = '', [switch]$TestUpdate)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -55,6 +57,11 @@ $icon = Join-Path $root 'assets\lantern.ico'
 if (Test-Path $icon) { $args += @('-d', "IconFile=$icon") }
 & dotnet @args
 if ($LASTEXITCODE -ne 0) { throw 'wix build failed' }
+if ($TestUpdate) {
+    $newer = Join-Path $dist 'test\Lantern-99.0.0.msi'
+    & dotnet @($args | ForEach-Object { if ($_ -eq "Version=$version") { 'Version=99.0.0' } elseif ($_ -eq $msi) { $newer } else { $_ } })
+    if ($LASTEXITCODE -ne 0) { throw 'wix build of the test update failed' }
+}
 
 if ($env:LANTERN_SIGN_PFX) {
     $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName | Select-Object -Last 1

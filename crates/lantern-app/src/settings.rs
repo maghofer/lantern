@@ -589,8 +589,9 @@ level = "quick"
 
 [update]
 # Ask GitHub once, a few seconds after the start, whether there is a newer Lantern. Nothing is sent
-# but the request itself, and nothing is installed. A newer version shows in a small popup and in the
-# bottom bar. false = never by itself; "Check now" in the settings window still works.
+# but the request itself. A newer version shows in a small popup and in the bottom bar; it is only
+# downloaded and installed when you click "Update now" there. false = never look by itself; "Check now"
+# in the settings window still works.
 # folder: for updates inside your own network. Lantern then looks in that folder instead (see
 # scripts/publish-release.ps1), also every 4 hours. Empty = the folder this build was made for, if any.
 check = true

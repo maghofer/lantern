@@ -14,6 +14,7 @@ mod http;
 mod markers;
 mod scopes;
 mod diff;
+mod install;
 mod instance;
 mod keymap;
 mod layout;
@@ -120,6 +121,13 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 
 fn main() -> eframe::Result {
     let process_start = Instant::now();
+    // A copy of Lantern that only installs an update.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == install::HELPER_ARG) {
+        install::helper(&args.collect::<Vec<_>>());
+        return Ok(());
+    }
+    let update_failed = install::after_update();
     if std::env::var_os("LANTERN_TRACE").is_some() {
         // wgpu and egui report errors (a rejected draw, a lost device) through `log`.
         let _ = log::set_logger(&StderrLog).map(|()| log::set_max_level(log::LevelFilter::Warn));
@@ -128,7 +136,8 @@ fn main() -> eframe::Result {
         trace(process_start, &format!("main() started {:.1} ms after the process was created", age.as_secs_f64() * 1000.0));
     }
 
-    let settings::Loaded { settings, warnings } = settings::load();
+    let settings::Loaded { settings, mut warnings } = settings::load();
+    warnings.extend(update_failed);
     lantern_media::set_hw_decode(settings.movie.hw_decode.on());
     lantern_media::sound_file::set_fps(settings.audio.fps);
     lantern_media::set_watch_mode(settings.live.watch.mode());
@@ -163,7 +172,6 @@ fn main() -> eframe::Result {
 
     // SSD cache for network files: creating the folder is local and quick; existing entries are
     // listed in the background.
-    let mut warnings = warnings;
     let keys = keymap::Keymap::with_overrides(settings.app.keymap, &settings.key_overrides(), &mut warnings);
     let disk = settings.ssd_cache.dir().and_then(|dir| match DiskCache::open(&dir, settings.ssd_cache.max_bytes()) {
         Ok(c) => Some(Arc::new(c)),
@@ -307,6 +315,15 @@ pub fn ask_retry(text: &str) -> bool {
     let (text, title) = (wide(text), wide("Lantern"));
     // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_RETRYCANCEL | MB_ICONWARNING | MB_TASKMODAL | MB_SETFOREGROUND) == IDRETRY }
+}
+
+/// A message for when there is no window to show it in.
+pub fn tell(text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TASKMODAL, MessageBoxW};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide("Lantern"));
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING | MB_TASKMODAL | MB_SETFOREGROUND) };
 }
 
 /// The Win32 window handle, for focusing the window from the instance thread.

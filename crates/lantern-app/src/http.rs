@@ -2,8 +2,10 @@
 //! certificates, no further packages). Blocks: only for background threads.
 
 /// The body of `https://<host><path>`, at most `max` bytes. The error is a sentence for the user.
+/// `more` is told the bytes read so far; it returns whether to go on. Redirects are followed, but
+/// never to an address without encryption (WinHTTP's default).
 #[cfg(windows)]
-pub fn get(host: &str, path: &str, max: usize) -> Result<Vec<u8>, String> {
+pub fn get(host: &str, path: &str, max: usize, more: &mut dyn FnMut(usize) -> bool) -> Result<Vec<u8>, String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::GetLastError;
     use windows_sys::Win32::Networking::WinHttp::*;
@@ -55,7 +57,7 @@ pub fn get(host: &str, path: &str, max: usize) -> Result<Vec<u8>, String> {
             return Err(format!("{host} answered with error {status}"));
         }
         let mut body = Vec::new();
-        let mut chunk = [0u8; 16 << 10];
+        let mut chunk = [0u8; 64 << 10];
         loop {
             let mut read = 0u32;
             ok(WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), chunk.len() as u32, &mut read))?;
@@ -66,12 +68,15 @@ pub fn get(host: &str, path: &str, max: usize) -> Result<Vec<u8>, String> {
             if body.len() > max {
                 return Err(format!("the answer from {host} is too long"));
             }
+            if !more(body.len()) {
+                return Err("cancelled".into());
+            }
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn get(_host: &str, _path: &str, _max: usize) -> Result<Vec<u8>, String> {
+pub fn get(_host: &str, _path: &str, _max: usize, _more: &mut dyn FnMut(usize) -> bool) -> Result<Vec<u8>, String> {
     Err("only on Windows".into())
 }
 
@@ -81,13 +86,13 @@ mod tests {
     #[test]
     #[ignore = "needs the internet"]
     fn asks_github() {
-        let body = super::get("api.github.com", "/repos/rust-lang/rust/releases?per_page=3", 4 << 20).unwrap();
-        let r = crate::update::newest_release(&body, "rust-lang/rust");
+        let body = super::get("api.github.com", "/repos/rust-lang/rust/releases?per_page=3", 4 << 20, &mut |_| true).unwrap();
+        let r = crate::update::newest_release(&body, "rust-lang/rust").map(|r| r.version);
         // Rust's tags have no "v", so none counts as a Lantern release, but the answer was read.
         assert_eq!(r, Err("there is no release on GitHub yet".into()));
-        let e = super::get("api.github.com", "/repos/rust-lang/there-is-no-such-repository", 1 << 20).unwrap_err();
+        let e = super::get("api.github.com", "/repos/rust-lang/there-is-no-such-repository", 1 << 20, &mut |_| true).unwrap_err();
         assert_eq!(e, "api.github.com answered with error 404");
-        let e = super::get("nothing-here.invalid", "/", 1 << 20).unwrap_err();
+        let e = super::get("nothing-here.invalid", "/", 1 << 20, &mut |_| true).unwrap_err();
         assert_eq!(e, "no connection to nothing-here.invalid");
     }
 }
