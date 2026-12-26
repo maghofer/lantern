@@ -160,6 +160,27 @@ fn h264_with_b_frames_in_mp4() {
 #[test]
 fn hevc_10_bit_in_mkv() {
     check_long_gop("hevc10_gop16.mkv", "yuv420p10le", 2);
+    // The cues at the end of the file are read at the open, not only with the first seek.
+    let m = MovieDecoder::open(fixture("hevc10_gop16.mkv"), None, 1).unwrap().meta().clone();
+    assert_eq!(m.keyframes, [0, 16, 32, 48], "keyframes from the cues");
+    assert_eq!(m.run_of(40), (32, 47));
+}
+
+#[test]
+fn intra_codec_in_mkv_has_all_its_frames() {
+    let mkv = std::env::temp_dir().join(format!("lantern-prores-{}.mkv", std::process::id()));
+    let made = Command::new(ffmpeg_exe()).args(["-v", "error", "-y", "-i"]).arg(fixture("prores_hq.mov")).args(["-map", "0:v", "-c", "copy"]).arg(&mkv).status().expect("run ffmpeg.exe");
+    assert!(made.success());
+    let mut d = MovieDecoder::open(&mkv, None, 1).unwrap();
+    let mut quick = MovieDecoder::open(&mkv, Some(d.meta().clone()), 1).unwrap();
+    assert_eq!(d.frame_count(), 5);
+    for n in [3, 0, 4, 1, 2] {
+        let expected = reference("prores_hq.mov", n, "yuv422p10le");
+        assert_eq!(tight_planes(&d.decode(n, &|| false).unwrap()), expected, "frame {n}");
+        assert_eq!(tight_planes(&quick.decode(n, &|| false).unwrap()), expected, "frame {n} after a quick reopen");
+    }
+    drop((d, quick));
+    let _ = std::fs::remove_file(&mkv);
 }
 
 #[test]

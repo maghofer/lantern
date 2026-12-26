@@ -32,7 +32,8 @@ pub struct MovieMeta {
     /// Intra codec decoded in runs anyway, with frame threads: JPEG 2000 (a DCP frame is one
     /// tile, so slice threads do nothing, and one 2K frame takes ~0.85 s of CPU).
     pub intra_runs: bool,
-    /// Long-GOP: frames where decoding can start (keyframes from the container index), sorted.
+    /// Long-GOP: frames where decoding can start (keyframes from the container index), sorted, at
+    /// least [`SHORTEST_RUN`] apart.
     /// Empty if the container has none (then runs are fixed-size chunks).
     pub keyframes: Vec<usize>,
     /// Presentation timestamp of frame 0 (stream time base).
@@ -71,6 +72,16 @@ pub enum Hw {
 /// runs much longer than the thread count keep that waste small (8 threads: 1/7).
 const FALLBACK_RUN: usize = 48;
 
+/// More frames than this from one keyframe to the next: the index has gaps (FFmpeg lists only the
+/// keyframes it came across, e.g. in an MPEG program stream), or the GOP is so long that one run of
+/// it would keep every frame in it waiting for those before. Split into [`FALLBACK_RUN`]s.
+const LONGEST_RUN: usize = 600;
+
+/// Keyframes closer than this to the one before start no run of their own (FFV1 and all-intra H.264
+/// have nothing but keyframes): one decoder with frame threads reading on is much faster than several
+/// that seek for every frame (HD FFV1: runs of 1 played at 350 fps, runs of 12 at 1600).
+const SHORTEST_RUN: usize = 12;
+
 impl MovieMeta {
     /// The run of frames decoded together with frame `n`: from the keyframe at or before it to
     /// the frame before the next keyframe (long-GOP), `n` and the frames after it (intra in runs),
@@ -90,7 +101,11 @@ impl MovieMeta {
         let i = self.keyframes.partition_point(|&k| k <= n);
         let a = if i == 0 { 0 } else { self.keyframes[i - 1] };
         let b = self.keyframes.get(i).map_or(last, |&k| k - 1);
-        (a, b.max(n))
+        if b.max(n) - a < LONGEST_RUN {
+            return (a, b.max(n));
+        }
+        let a = a + (n - a) / FALLBACK_RUN * FALLBACK_RUN;
+        (a, (a + FALLBACK_RUN - 1).min(b).max(n))
     }
 }
 
@@ -167,6 +182,8 @@ impl MovieDecoder {
                 unsafe { s.deref_mut().discard = ffi::AVDISCARD_ALL };
             }
         }
+        // Reopens of a long-GOP movie have its keyframes in the meta.
+        let at_start = meta.as_ref().is_some_and(|m| m.long_gop) || load_index(&mut input, stream);
         let st = &input.streams()[stream];
         // Intra-frame codecs decode frame n from its own packet; long-GOP codecs (H.264, H.265,
         // MPEG-2, ...) from the keyframe before it, in runs.
@@ -203,7 +220,10 @@ impl MovieDecoder {
         decoder.open(None).map_err(open_err)?;
 
         let indexed = index_timestamps(st);
-        let timestamps = if indexed.is_empty() { estimated_timestamps(st, &v) } else { indexed.clone() };
+        // An index that lists only some of the frames (Matroska: one entry per cluster, say) does
+        // not number them.
+        let estimated = if intra { estimated_timestamps(st, &v) } else { Vec::new() };
+        let timestamps = if indexed.len() < estimated.len() / 10 * 9 || indexed.is_empty() { estimated } else { indexed.clone() };
         let tb = st.time_base;
         let ticks_per_frame = match v.frame_rate {
             Some((num, den)) if tb.num > 0 && num > 0 => den as f64 * tb.den as f64 / (num as f64 * tb.num as f64),
@@ -230,7 +250,7 @@ impl MovieDecoder {
             let start_time = start_pts as f64 * tb.num as f64 / tb.den.max(1) as f64;
             Arc::new(MovieMeta { frame_count, fps: v.fps(), long_gop: !intra, intra_runs, keyframes, start_pts, start_time, info })
         });
-        Ok(MovieDecoder { input, stream, decoder, timestamps, start_pts, ticks_per_frame, next: Some(0), meta, gpu, on_gpu: None, from_gpu: None })
+        Ok(MovieDecoder { input, stream, decoder, timestamps, start_pts, ticks_per_frame, next: at_start.then_some(0), meta, gpu, on_gpu: None, from_gpu: None })
     }
 
     /// Was the latest frame decoded on the GPU? `None` before the first frame.
@@ -323,12 +343,22 @@ impl MovieDecoder {
         let mut delivered_a = false;
         // Seeking lands on the keyframe whose *decode* time is before the target; with reordered
         // frames its first shown frame can still be later. Then seek further back and retry.
-        // Every frame of an intra codec is a keyframe: seek right to it.
-        let mut back = if self.meta.long_gop { 4.0 } else { 0.0 };
+        // Every frame of an intra codec is a keyframe: seek right to it. So for a known keyframe, or
+        // the whole GOP before it would be decoded too; half a frame on, as timestamps are rounded.
+        let mut back = match self.meta.long_gop {
+            true if self.meta.keyframes.binary_search(&a).is_ok() => -0.5,
+            true => 4.0,
+            false => 0.0,
+        };
         for _attempt in 0..4 {
             if self.next != Some(a) {
                 let target = self.start_pts + ((a as f64 - back) * self.ticks_per_frame) as i64;
-                self.input.seek(self.stream as i32, target, ffi::AVSEEK_FLAG_BACKWARD as i32).map_err(decode_err)?;
+                let mut sought = self.input.seek(self.stream as i32, target, ffi::AVSEEK_FLAG_BACKWARD as i32);
+                if sought.is_err() && target < self.start_pts {
+                    // AVI has nothing before its first frame and refuses.
+                    sought = self.input.seek(self.stream as i32, self.start_pts, ffi::AVSEEK_FLAG_BACKWARD as i32);
+                }
+                sought.map_err(decode_err)?;
                 self.decoder.flush_buffers();
             }
             self.next = None;
@@ -375,6 +405,8 @@ impl MovieDecoder {
                         // End of stream: everything decoded.
                         return Ok(match first_seen {
                             Some(f) if f > a && !*delivered_a => RunEnd::StartedTooLate,
+                            // Landed after the last keyframe (an MPEG program stream near its end).
+                            None => RunEnd::StartedTooLate,
                             _ => RunEnd::Done(None),
                         });
                     }
@@ -433,6 +465,20 @@ impl MovieDecoder {
     }
 }
 
+/// Matroska keeps its index (the cues) at the end of the file, and FFmpeg reads it only on the first
+/// seek: until then it knows the keyframe at the start alone. Seek, to the start. Returns whether the
+/// file is (still) read from its start.
+fn load_index(input: &mut Format, stream: usize) -> bool {
+    // SAFETY: the format of an opened input, its name a static string.
+    let matroska = unsafe { input.iformat.as_ref() }.is_some_and(|f| crate::text(f.name).starts_with("matroska"));
+    if !matroska {
+        return true;
+    }
+    let st = &input.streams()[stream];
+    let start = if st.start_time != ffi::AV_NOPTS_VALUE { st.start_time } else { 0 };
+    input.seek(stream as i32, start, ffi::AVSEEK_FLAG_BACKWARD as i32).is_ok()
+}
+
 /// Timestamps of the stream's index entries in presentation order (MOV, MXF; empty if none).
 fn index_timestamps(st: &ffi::AVStream) -> Vec<i64> {
     let ptr = st as *const ffi::AVStream as *mut ffi::AVStream;
@@ -458,7 +504,7 @@ fn index_timestamps(st: &ffi::AVStream) -> Vec<i64> {
 enum RunEnd {
     /// Done; the frame the decoder reads next without seeking, if known.
     Done(Option<usize>),
-    /// The first decoded frame was after the run's start: seek further back.
+    /// The first decoded frame was after the run's start, or there was none: seek further back.
     StartedTooLate,
 }
 
@@ -481,7 +527,14 @@ fn keyframe_frames(st: &ffi::AVStream, first_ts: i64, ticks_per_frame: f64) -> V
         })
         .collect();
     out.sort_unstable();
-    out.dedup();
+    let mut last = None;
+    out.retain(|&k| {
+        let keep = last.is_none_or(|l| k - l >= SHORTEST_RUN);
+        if keep {
+            last = Some(k);
+        }
+        keep
+    });
     out
 }
 
@@ -681,6 +734,29 @@ fn matrix(space: ffi::AVColorSpace, height: u32) -> YuvMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_never_spans_a_hole_in_the_index() {
+        let mut m = MovieMeta {
+            info: MovieInfo::default(),
+            frame_count: 100_000,
+            fps: Some(24.0),
+            long_gop: true,
+            intra_runs: false,
+            keyframes: vec![0, 240, 480, 50_000],
+            start_pts: 0,
+            start_time: 0.0,
+        };
+        assert_eq!((m.run_of(0), m.run_of(479)), ((0, 239), (240, 479)), "whole GOPs");
+        // Keyframes known up to 480 only, then one far on: short runs, counted from the last known.
+        assert_eq!((m.run_of(481), m.run_of(530)), ((480, 527), (528, 575)));
+        assert_eq!(m.run_of(49_999).1, 49_999, "ends before the next keyframe");
+        assert_eq!(m.run_of(99_999).1, 99_999);
+        // Only the start is known (an MKV before its cues are read).
+        m.keyframes = vec![0];
+        let (a, b) = m.run_of(60_000);
+        assert!(a <= 60_000 && 60_000 <= b && b - a < 48, "{a}..{b}");
+    }
 
     #[test]
     fn xyz12_is_split_into_low_bit_planes() {
