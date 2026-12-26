@@ -18,6 +18,7 @@ use rsmpeg::error::RsmpegError;
 use rsmpeg::{UnsafeDerefMut, ffi};
 
 use crate::input::{Format, Input};
+use crate::references::{References, packet_data};
 use crate::{MovieError, MovieInfo, text};
 
 /// What every frame of a movie shares (attached to each decoded frame).
@@ -127,6 +128,8 @@ pub struct MovieDecoder {
     gpu: bool,
     /// Frames copied back from the GPU land here (reused).
     from_gpu: Option<AVFrame>,
+    /// Which packets no other frame needs.
+    references: References,
 }
 
 fn open_err(e: RsmpegError) -> MovieError {
@@ -218,6 +221,7 @@ impl MovieDecoder {
             gpu = crate::hw::attach(unsafe { decoder.deref_mut() }).is_ok();
         }
         decoder.open(None).map_err(open_err)?;
+        let references = References::of(&st.codecpar());
 
         let indexed = index_timestamps(st);
         // An index that lists only some of the frames (Matroska: one entry per cluster, say) does
@@ -250,7 +254,7 @@ impl MovieDecoder {
             let start_time = start_pts as f64 * tb.num as f64 / tb.den.max(1) as f64;
             Arc::new(MovieMeta { frame_count, fps: v.fps(), long_gop: !intra, intra_runs, keyframes, start_pts, start_time, info })
         });
-        Ok(MovieDecoder { input, stream, decoder, timestamps, start_pts, ticks_per_frame, next: at_start.then_some(0), meta, gpu, on_gpu: None, from_gpu: None })
+        Ok(MovieDecoder { input, stream, decoder, timestamps, start_pts, ticks_per_frame, next: at_start.then_some(0), meta, gpu, on_gpu: None, from_gpu: None, references })
     }
 
     /// Was the latest frame decoded on the GPU? `None` before the first frame.
@@ -343,13 +347,14 @@ impl MovieDecoder {
         let mut delivered_a = false;
         // Seeking lands on the keyframe whose *decode* time is before the target; with reordered
         // frames its first shown frame can still be later. Then seek further back and retry.
-        // Every frame of an intra codec is a keyframe: seek right to it. So for a known keyframe, or
-        // the whole GOP before it would be decoded too; half a frame on, as timestamps are rounded.
-        let mut back = match self.meta.long_gop {
-            true if self.meta.keyframes.binary_search(&a).is_ok() => -0.5,
-            true => 4.0,
-            false => 0.0,
-        };
+        // Every frame of an intra codec is a keyframe: seek right to it. And never to before the
+        // last known keyframe, or the whole GOP before it would be decoded too (half a frame on, as
+        // timestamps are rounded).
+        let mut back = if self.meta.long_gop { 4.0 } else { 0.0 };
+        if let Some(&k) = self.meta.keyframes[..self.meta.keyframes.partition_point(|&k| k <= a)].last() {
+            back = f64::min(back, (a - k) as f64 - 0.5);
+        }
+        let before = self.start_pts + ((a as f64 - 0.5) * self.ticks_per_frame) as i64;
         for _attempt in 0..4 {
             if self.next != Some(a) {
                 let target = self.start_pts + ((a as f64 - back) * self.ticks_per_frame) as i64;
@@ -362,7 +367,7 @@ impl MovieDecoder {
                 self.decoder.flush_buffers();
             }
             self.next = None;
-            match self.run_from_here((a, b), cancelled, deliver, &mut delivered_a)? {
+            match self.run_from_here((a, b), before, cancelled, deliver, &mut delivered_a)? {
                 RunEnd::Done(next) => {
                     self.next = next;
                     return Ok(());
@@ -374,8 +379,8 @@ impl MovieDecoder {
     }
 
     /// Read and decode from the current position until frame `run.1` is delivered (or the stream
-    /// ends).
-    fn run_from_here(&mut self, (a, b): (usize, usize), cancelled: &dyn Fn() -> bool, deliver: &mut dyn FnMut(usize, RawImage), delivered_a: &mut bool) -> Result<RunEnd, MovieError> {
+    /// ends). Frames shown before `before` are only decoded as far as others need them.
+    fn run_from_here(&mut self, (a, b): (usize, usize), before: i64, cancelled: &dyn Fn() -> bool, deliver: &mut dyn FnMut(usize, RawImage), delivered_a: &mut bool) -> Result<RunEnd, MovieError> {
         let mut first_seen: Option<usize> = None;
         let mut last: Option<usize> = None;
         let mut eof = false;
@@ -385,6 +390,7 @@ impl MovieDecoder {
             }
             if !eof {
                 match self.input.read_packet().map_err(decode_err)? {
+                    Some(p) if p.stream_index as usize == self.stream && p.pts != ffi::AV_NOPTS_VALUE && p.pts < before && self.references.unused(packet_data(&p)) => continue,
                     Some(p) if p.stream_index as usize == self.stream => match self.decoder.send_packet(Some(&p)) {
                         Ok(()) | Err(RsmpegError::DecoderFullError) => {}
                         // A damaged packet: skip it, the decoder recovers at the next keyframe.

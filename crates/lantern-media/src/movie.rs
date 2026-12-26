@@ -16,11 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use lantern_cache::{FrameSource, LoadError};
 use lantern_core::RawImage;
 use lantern_movie::{ByteSource, FileBytes, GrowingMxf, Hw, Input, MovieDecoder, MovieError, MovieMeta, MxfLayout};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 /// Threads per decoder: slice threads for intra codecs, frame and slice threads for long-GOP
 /// ones (on the GPU too: frame threads keep it busy while a frame is copied back). Several loader
@@ -38,6 +39,11 @@ const GPU_DECODERS: usize = 1;
 /// tens of MB for UHD, so one too many per frame filled the RAM (an intra-codec movie opened a
 /// new decoder for nearly every frame, see `gpu_slot_free`).
 const MAX_IDLE_DECODERS: usize = 16;
+
+/// How long a read from inside a GOP waits for the GPU decoder when another thread has it: a jump
+/// (it cancels that thread's read, which hands the decoder back after a frame or two), or the rest
+/// of the GOP after one. The GPU decodes a 4K H.265 GOP in less than half the time.
+const WAIT_FOR_GPU: Duration = Duration::from_millis(100);
 
 static HW_DECODE: AtomicBool = AtomicBool::new(true);
 
@@ -109,6 +115,8 @@ pub(crate) struct MovieSource {
     /// Why a file being written cannot be followed, if so.
     growth_note: Mutex<Option<String>>,
     pool: Mutex<Vec<Dec>>,
+    /// A decoder came back to the pool, or was closed.
+    returned: Condvar,
     /// GPU decoders open (pooled or in use).
     gpu_decoders: AtomicUsize,
     /// All decoders open (pooled or in use).
@@ -139,6 +147,7 @@ impl MovieSource {
             growth: Mutex::new(None),
             growth_note: Mutex::new(None),
             pool: Mutex::new(Vec::new()),
+            returned: Condvar::new(),
             gpu_decoders: AtomicUsize::new(0),
             decoders: AtomicUsize::new(0),
             gpu_error: Mutex::new(None),
@@ -292,6 +301,8 @@ impl MovieSource {
         let mut pool = self.pool.lock();
         if pool.len() < MAX_IDLE_DECODERS && d.generation == self.generation.lock().id {
             pool.push(d);
+            drop(pool);
+            self.returned.notify_all();
             return;
         }
         drop(pool);
@@ -312,6 +323,18 @@ impl MovieSource {
         }
         self.decoders.fetch_sub(1, Ordering::Relaxed);
         drop(d);
+        self.returned.notify_all();
+    }
+
+    /// Wait a moment for the GPU decoder if another thread has it ([`WAIT_FOR_GPU`]).
+    fn wait_for_gpu(&self) {
+        let until = Instant::now() + WAIT_FOR_GPU;
+        let mut pool = self.pool.lock();
+        while self.gpu_decoders.load(Ordering::Relaxed) >= GPU_DECODERS && !pool.iter().any(|d| d.gpu()) {
+            if self.returned.wait_until(&mut pool, until).timed_out() {
+                return;
+            }
+        }
     }
 
     /// Decoders open for this movie (idle or decoding).
@@ -454,6 +477,9 @@ impl FrameSource for MovieSource {
         if run.0 == run.1 && self.run_of(frame).is_none() {
             deliver(frame, self.load(frame, cancelled)?);
             return Ok(());
+        }
+        if self.run_of(frame).is_some_and(|r| frame > r.0) {
+            self.wait_for_gpu();
         }
         // Prefer the decoder that stopped right before this run: it reads on without seeking.
         self.with_decoder(run.0 as usize, |d| {

@@ -26,6 +26,7 @@ mod growing;
 mod hw;
 mod input;
 mod probe;
+mod references;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MovieError {

@@ -94,6 +94,10 @@ pub struct LoaderConfig {
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
+/// Frames read on past the one a jump waits for, before the rest of its run: enough to start
+/// playing on, few enough that the frames before it (a step back) follow soon.
+const STRAIGHT_ON: i64 = 24;
+
 struct State {
     epoch: u64,
     source: Option<Arc<dyn FrameSource>>,
@@ -591,13 +595,20 @@ fn worker(shared: Arc<Shared>) {
                         s.rate_fresh = true;
                     }
                     let (lo, hi) = s.extent;
-                    let run = src.run_of(f).map_or((f, f), |(a, b)| (a.max(lo).min(f), b.min(hi).max(f)));
+                    let mut run = src.run_of(f).map_or((f, f), |(a, b)| (a.max(lo).min(f), b.min(hi).max(f)));
+                    if f == s.playhead && (!s.playing || s.direction > 0) {
+                        // Someone waits for this very frame: straight to it and a little on; the
+                        // rest of the run, before and after, is the next read. (Playing backwards
+                        // wants the frames before it next.)
+                        run = (f, run.1.min(f + STRAIGHT_ON));
+                    }
                     let claimed: HashSet<i64> = (run.0..=run.1)
                         .filter(|x| {
                             *x == f
                                 || !(s.settled(*x) || s.in_flight.contains(x))
                         })
                         .collect();
+                    run.1 = claimed.iter().copied().max().unwrap_or(f); // no further than needed
                     s.in_flight.extend(claimed.iter().copied());
                     break (s.epoch, f, run, claimed, src);
                 }
@@ -747,6 +758,7 @@ mod tests {
 
     /// A long-GOP-like source: frames come in runs of 10; producing a run takes `delay` per frame.
     struct Gop {
+        len: i64,
         delay: Duration,
         runs: Mutex<Vec<(i64, i64)>>,
         concurrent: AtomicUsize,
@@ -769,21 +781,22 @@ mod tests {
             panic!("runs only")
         }
         fn run_of(&self, frame: i64) -> Option<(i64, i64)> {
-            let a = frame / 10 * 10;
-            Some((a, a + 9))
+            let a = frame / self.len * self.len;
+            Some((a, a + self.len - 1))
         }
         fn load_run(&self, _frame: i64, run: (i64, i64), cancelled: &dyn Fn() -> bool, deliver: &mut dyn FnMut(i64, Arc<RawImage>)) -> Result<(), LoadError> {
             let c = self.concurrent.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_concurrent.fetch_max(c, Ordering::SeqCst);
             self.runs.lock().push(run);
-            let a = run.0 / 10 * 10;
-            for f in a..=a + 9 {
+            for f in run.0 / self.len * self.len..=run.1 {
                 if cancelled() {
                     self.concurrent.fetch_sub(1, Ordering::SeqCst);
                     return Err(LoadError::Cancelled);
                 }
                 std::thread::sleep(self.delay);
-                deliver(f, tiny());
+                if f >= run.0 {
+                    deliver(f, tiny());
+                }
             }
             self.concurrent.fetch_sub(1, Ordering::SeqCst);
             Ok(())
@@ -792,15 +805,15 @@ mod tests {
 
     #[test]
     fn runs_are_claimed_whole_and_every_wanted_frame_is_kept() {
-        let src = Arc::new(Gop { delay: Duration::from_millis(2), runs: Mutex::new(Vec::new()), concurrent: AtomicUsize::new(0), max_concurrent: AtomicUsize::new(0) });
+        let src = Arc::new(Gop { len: 10, delay: Duration::from_millis(2), runs: Mutex::new(Vec::new()), concurrent: AtomicUsize::new(0), max_concurrent: AtomicUsize::new(0) });
         let loader = Loader::new(LoaderConfig { threads: 3, budget_bytes: 1000 * 61 });
         loader.set_source(src.clone(), 23);
         loader.set_extent(0, 199);
-        // The clicked frame is mid-run: its run is decoded from the run start.
+        // The clicked frame is mid-run: it comes first, those before it later.
         wait_for(|| matches!(loader.get(23), FrameState::Ready(_)));
         wait_for(|| (23..=60).all(|f| matches!(loader.get(f), FrameState::Ready(_))));
         let runs = src.runs.lock().clone();
-        assert_eq!(runs[0], (20, 29), "first run: the clicked frame's");
+        assert_eq!(runs[0], (23, 29), "first run: from the clicked frame");
         // Each run is decoded once; several threads work on different runs.
         let mut starts: Vec<i64> = runs.iter().map(|r| r.0).collect();
         starts.sort_unstable();
@@ -809,7 +822,28 @@ mod tests {
         assert_eq!(starts.len(), before, "no run decoded twice: {runs:?}");
         assert!(src.max_concurrent.load(Ordering::SeqCst) >= 2, "runs in parallel");
         // Frames of a run behind the playhead are kept too (they are in the window).
-        assert!(matches!(loader.get(20), FrameState::Ready(_)));
+        wait_for(|| matches!(loader.get(20), FrameState::Ready(_)));
+    }
+
+    #[test]
+    fn a_jump_reads_its_frame_first_and_the_rest_of_a_long_run_next() {
+        let gop = |delay| Arc::new(Gop { len: 200, delay: Duration::from_micros(delay), runs: Mutex::new(Vec::new()), concurrent: AtomicUsize::new(0), max_concurrent: AtomicUsize::new(0) });
+        let src = gop(100);
+        let loader = Loader::new(LoaderConfig { threads: 1, budget_bytes: 1000 * 1000 });
+        loader.set_source(src.clone(), 0);
+        loader.set_extent(0, 599);
+        loader.set_playhead(350, 0);
+        wait_for(|| (200..=399).all(|f| matches!(loader.get(f), FrameState::Ready(_))));
+        let runs: Vec<_> = src.runs.lock().iter().copied().filter(|r| r.0 >= 200 && r.1 < 400).collect();
+        assert_eq!(runs, [(350, 350 + STRAIGHT_ON), (200, 399)]);
+        // Playing backwards wants the frames before the playhead: the run from its start.
+        let src = gop(100);
+        let loader = Loader::new(LoaderConfig { threads: 1, budget_bytes: 1000 * 1000 });
+        loader.set_source(src.clone(), 0);
+        loader.set_extent(0, 599);
+        loader.set_playhead(350, -1);
+        wait_for(|| matches!(loader.get(350), FrameState::Ready(_)));
+        assert!(src.runs.lock().contains(&(200, 399)), "{:?}", src.runs.lock());
     }
 
     fn fake(delay_ms: u64) -> Arc<Fake> {
