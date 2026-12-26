@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use lantern_signature::Key;
+
 /// `lantern.exe --install-update <process to wait for> <msi> <lantern.exe to start after>`
 pub const HELPER_ARG: &str = "--install-update";
 /// What Windows Installer returned, for the Lantern started after it.
@@ -52,10 +54,15 @@ fn fresh_folder() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Downloads the installer, checks it and starts the helper (blocks). `Ok(false)`: cancelled.
+/// Downloads the installer, checks it and its signature, and starts the helper (blocks). `Ok(false)`:
+/// cancelled.
 /// `step` is called whenever there is something new to show.
 pub fn download(d: &Download, progress: &Progress, step: impl Fn()) -> Result<bool, String> {
     alone()?;
+    let key = Key::of_releases().ok_or("this Lantern was built without the key that updates are signed with")?;
+    // First, because it is small: without it there is no need for the rest.
+    let signature = crate::http::get(&d.host, &format!("{}{}", d.path, lantern_signature::SUFFIX), lantern_signature::MAX_SIZE, &mut |_| true)
+        .map_err(|e| format!("cannot get the signature of {}: {e}", d.file))?;
     let mut shown = 0;
     let got = crate::http::get(&d.host, &d.path, d.size as usize, &mut |n| {
         progress.done.store(n as u64, Ordering::Relaxed);
@@ -70,7 +77,7 @@ pub fn download(d: &Download, progress: &Progress, step: impl Fn()) -> Result<bo
         return Ok(false);
     }
     let bytes = got?;
-    verify(&bytes, d)?;
+    verify(&bytes, d, &String::from_utf8_lossy(&signature), &key)?;
     let msi = fresh_folder()?.join(&d.file);
     std::fs::write(&msi, &bytes).map_err(|e| format!("cannot write {}: {e}", msi.display()))?;
     start_helper(&msi)?;
@@ -86,15 +93,17 @@ pub fn copy(msi: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Whether these are the very bytes GitHub has in its list of releases.
-fn verify(bytes: &[u8], d: &Download) -> Result<(), String> {
+/// Whether these are the very bytes GitHub has in its list of releases, and signed by Lantern's
+/// maintainer. The checksum catches a damaged download and says so; only the signature is worth
+/// something against someone who can change the release.
+fn verify(bytes: &[u8], d: &Download, signature: &str, key: &Key) -> Result<(), String> {
     if bytes.len() as u64 != d.size {
         return Err(format!("the download of {} is not complete ({} of {} bytes)", d.file, bytes.len(), d.size));
     }
     if sha256(bytes)? != d.sha256 {
         return Err(format!("the download of {} does not match its checksum, so it was not installed", d.file));
     }
-    Ok(())
+    key.check(&d.file, bytes, signature).map_err(|e| format!("{e}, so it was not installed"))
 }
 
 /// `sha256:<64 hex digits>`, as GitHub writes it.
@@ -328,10 +337,36 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn only_the_very_file_is_installed() {
-        assert_eq!(verify(b"abc", &download_of(3)), Ok(()));
-        assert!(verify(b"abd", &download_of(3)).unwrap_err().contains("checksum"));
-        assert!(verify(b"ab", &download_of(3)).unwrap_err().contains("2 of 3 bytes"));
-        assert!(verify(b"", &download_of(3)).is_err());
+        let (key, signature) = signed(b"abc", "Lantern-9.0.0.msi");
+        let verify = |bytes: &[u8]| verify(bytes, &download_of(3), &signature, &key);
+        assert_eq!(verify(b"abc"), Ok(()));
+        assert!(verify(b"abd").unwrap_err().contains("checksum"));
+        assert!(verify(b"ab").unwrap_err().contains("2 of 3 bytes"));
+        assert!(verify(b"").is_err());
+    }
+
+    /// A new key, and its signature of `bytes` as `file`.
+    fn signed(bytes: &[u8], file: &str) -> (Key, String) {
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519).unwrap();
+        let s = minisign::sign(None, &pair.sk, bytes, Some(&lantern_signature::comment(file)), None).unwrap();
+        (Key::parse(&pair.pk.to_box().unwrap().into_string()).unwrap(), s.into_string())
+    }
+
+    /// What someone could do who has the GitHub account but not the key: the checksum fits every time.
+    #[test]
+    #[cfg(windows)]
+    fn the_right_checksum_is_not_enough() {
+        let d = download_of(3);
+        let (key, good) = signed(b"abc", &d.file);
+        assert_eq!(verify(b"abc", &d, &good, &key), Ok(()));
+        let (_, foreign) = signed(b"abc", &d.file);
+        let mut refused = vec![verify(b"abc", &d, "", &key), verify(b"abc", &d, "Not Found", &key), verify(b"abc", &d, &foreign, &key)];
+        // An older installer with its own signature, offered as the new version.
+        let (key, old) = signed(b"abc", "Lantern-8.0.0.msi");
+        refused.push(verify(b"abc", &d, &old, &key));
+        for r in refused {
+            assert!(r.unwrap_err().ends_with("so it was not installed"));
+        }
     }
 
     #[test]

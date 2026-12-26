@@ -31,8 +31,8 @@ Download `Lantern-<version>.msi` from the
 [latest release](https://github.com/maghofer/lantern/releases/latest) and open it. It installs for
 your user account, needs no administrator rights and lets you choose which file types open in Lantern.
 
-The installer is not signed yet, so Windows may show "Windows protected your PC". Click "More info",
-then "Run anyway". `SHA256SUMS.txt` in the release has the checksums.
+The installer has no Windows certificate yet, so Windows may show "Windows protected your PC". Click
+"More info", then "Run anyway". `SHA256SUMS.txt` in the release has the checksums.
 
 To install without any dialogs:
 
@@ -41,7 +41,8 @@ msiexec /i Lantern-<version>.msi /qn
 ```
 
 Lantern asks GitHub for a newer version once, a few seconds after it starts. It downloads and
-installs one only when you click "Update now". There is no telemetry.
+installs one only when you click "Update now", and only if it is signed with the key of Lantern's
+releases. There is no telemetry.
 
 ## Configuration
 

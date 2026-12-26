@@ -1,0 +1,13 @@
+[package]
+name = "lantern-signature"
+description = "Checks that an installer is signed with the key of Lantern's releases."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+minisign-verify = "0.3.2"
+
+[dev-dependencies]
+minisign = "0.11.0"

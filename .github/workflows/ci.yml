@@ -1,6 +1,6 @@
 # Every push and pull request: clippy, the tests and the installer (attached to the run).
-# A tag "v<version>" also makes a draft release with the installer; it is public only once someone
-# publishes the draft.
+# A tag "v<version>" also makes a draft release with the installer. The maintainer signs and publishes
+# it with `cargo run -p lantern-sign -- release v<version>`; the key for that is not on GitHub.
 name: CI
 
 on:
@@ -57,6 +57,10 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: The key that updates are checked with must be there
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: test -s crates/lantern-signature/release.pub
       # Releases are built from nothing, not from a cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -108,8 +112,12 @@ jobs:
           {
             echo "**Lantern-${TAG#v}.msi** is the installer for 64-bit Windows. It needs no administrator rights."
             echo
-            echo "It is not signed, so Windows may show \"Windows protected your PC\". Click \"More info\", then \"Run anyway\"."
-            echo "\`SHA256SUMS.txt\` has the checksums of these files."
+            echo "It has no Windows certificate, so Windows may show \"Windows protected your PC\". Click \"More info\", then \"Run anyway\"."
+            echo
+            echo "\`SHA256SUMS.txt\` has the checksums of these files. \`Lantern-${TAG#v}.msi.minisig\` is the signature of the"
+            echo "installer. \"Update now\" checks it by itself; to check it by hand, use [minisign](https://jedisct1.github.io/minisign/):"
+            echo
+            echo "\`minisign -Vm Lantern-${TAG#v}.msi -P $(tr -d '\r' < crates/lantern-signature/release.pub | sed -n 2p)\`"
             echo
             echo "Movies are decoded by [FFmpeg](https://ffmpeg.org), licensed under the LGPL 2.1 or later. The source of"
             echo "its DLLs is in \`ffmpeg-$ffmpeg-source.tar.gz\`. All licence texts are installed with Lantern."

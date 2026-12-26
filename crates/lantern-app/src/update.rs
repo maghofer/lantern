@@ -4,9 +4,10 @@
 //! is set (`update.folder`, or built in with `scripts\build-installer.ps1 -UpdateDir`), only there.
 //!
 //! GitHub is asked once, [`FIRST_CHECK`] after the window is up. "Update now" downloads the installer
-//! of that release, checks it against the size and SHA-256 GitHub lists for it, and installs it (see
-//! `install.rs`). Nothing is downloaded before that click. A Lantern that was not installed (built
-//! from source, copied) gets a button for the download page instead.
+//! of that release, checks it against the size and SHA-256 GitHub lists for it and against its
+//! signature (`lantern-signature`), and installs it (see `install.rs`). Nothing is downloaded before
+//! that click. If the release has no signature, or this Lantern was not installed (built from source,
+//! copied), there is a button for the download page instead.
 //!
 //! A release folder is for updates inside one's own network. It holds the MSIs and `latest.toml`:
 //!
@@ -16,7 +17,8 @@
 //! notes = """What changed."""
 //! ```
 //!
-//! It is read again every [`RECHECK`].
+//! It is read again every [`RECHECK`]. Its installers are not checked for a signature: whoever can
+//! write there is trusted.
 //!
 //! Every check runs on a thread of its own and nothing waits for it. The one at the start is silent
 //! when it fails (`update.check = false` turns it off); "Check now" in the settings works either way
@@ -120,7 +122,7 @@ impl Source {
                 Ok(newer(VERSION, &r.version).then(|| {
                     let page = format!("https://github.com/{REPOSITORY}/releases/tag/v{}", r.version);
                     let get = match r.installer {
-                        Some(d) if crate::install::installed_here() => Get::Download(d, page),
+                        Some(d) if lantern_signature::Key::of_releases().is_some() && crate::install::installed_here() => Get::Download(d, page),
                         _ => Get::Page(page),
                     };
                     Available { version: r.version, get, notes: String::new() }
@@ -159,7 +161,7 @@ struct Asset {
 #[derive(Debug, PartialEq)]
 pub struct Newest {
     pub version: String,
-    /// Its installer, if it is there with a checksum.
+    /// Its installer, if it is there with a checksum and a signature.
     pub installer: Option<Download>,
 }
 
@@ -177,7 +179,8 @@ pub fn newest_release(json: &[u8], repository: &str) -> Result<Newest, String> {
         .map(|((a, b, c), r)| {
             let version = format!("{a}.{b}.{c}");
             let file = format!("Lantern-{version}.msi");
-            let installer = r.assets.iter().find(|f| f.name == file && (1..=MAX_INSTALLER).contains(&f.size)).and_then(|f| {
+            let signed = r.assets.iter().any(|f| f.name == format!("{file}{}", lantern_signature::SUFFIX));
+            let installer = r.assets.iter().filter(|_| signed).find(|f| f.name == file && (1..=MAX_INSTALLER).contains(&f.size)).and_then(|f| {
                 Some(Download {
                     host: "github.com".into(),
                     // Built here, not taken from the answer.
@@ -610,14 +613,18 @@ mod tests {
             assert_eq!(r.version, "0.10.0");
             r.installer
         };
-        let good = format!(r#"{{"name":"SHA256SUMS.txt","size":9,"digest":null}},{{"name":"Lantern-0.10.0.msi","size":7,"digest":"sha256:{sum}"}}"#);
+        let signature = r#"{"name":"Lantern-0.10.0.msi.minisig","size":300,"digest":null}"#;
+        let unsigned = format!(r#"{{"name":"SHA256SUMS.txt","size":9,"digest":null}},{{"name":"Lantern-0.10.0.msi","size":7,"digest":"sha256:{sum}"}}"#);
+        let good = format!("{unsigned},{signature}");
         let d = of(&good).unwrap();
         assert_eq!((d.host.as_str(), d.path.as_str()), ("github.com", "/a/b/releases/download/v0.10.0/Lantern-0.10.0.msi"));
         assert_eq!((d.file.as_str(), d.size, d.sha256), ("Lantern-0.10.0.msi", 7, [0xab; 32]));
-        // Without a checksum, or with another name or an odd size, only the page is offered.
+        // Without a signature or a checksum, or with another name or an odd size, only the page is offered.
         assert_eq!(of(""), None);
-        assert_eq!(of(r#"{"name":"Lantern-0.10.0.msi","size":7,"digest":null}"#), None);
-        assert_eq!(of(r#"{"name":"Lantern-0.10.0.msi","size":7}"#), None);
+        assert_eq!(of(&unsigned), None);
+        assert_eq!(of(&format!(r#"{unsigned},{}"#, signature.replace("0.10.0", "0.9.0"))), None);
+        assert_eq!(of(&format!(r#"{{"name":"Lantern-0.10.0.msi","size":7,"digest":null}},{signature}"#)), None);
+        assert_eq!(of(&format!(r#"{{"name":"Lantern-0.10.0.msi","size":7}},{signature}"#)), None);
         assert_eq!(of(&good.replace("sha256:ab", "sha256:x")), None);
         assert_eq!(of(&good.replace("Lantern-0.10.0", "Lantern-0.9.0")), None);
         assert_eq!(of(&good.replace(":7,", ":0,")), None);

@@ -1,0 +1,15 @@
+[package]
+name = "lantern-sign"
+description = "Signs a draft release of Lantern and publishes it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lantern-signature.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+minisign = "0.11.0"
+rpassword = "7.5.5"
+sha2 = "0.11"
