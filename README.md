@@ -16,7 +16,7 @@ compare, markers and a check for missing or damaged frames. Large files on slow 
 the normal case, so the frame you open appears first, while the rest of the folder is still being
 listed.
 
-![Steamboat Willie in Lantern: the original and a graded copy, split by a wipe line](docs/images/compare.jpg)
+![Big Buck Bunny in Lantern: the original and a graded copy, split by a wipe line](docs/images/compare.jpg)
 
 Lantern is in active development. Settings and keys may still change.
 
@@ -81,11 +81,13 @@ To compare two versions, open both, select them in the playlist with Ctrl+click 
 - **Markers:** with colors, notes and undo. They can be exchanged with DaVinci Resolve as EDL and
   exported as CSV.
 
-![Histogram and waveform beside the picture](docs/images/scopes.jpg)
+![RGB parade and vectorscope beside the picture](docs/images/scopes.jpg)
 
 ![The check panel lists a missing and a cut-off frame, with markers beside it](docs/images/check.jpg)
 
-<sub>The pictures show <em>Steamboat Willie</em> (1928), which is in the public domain in the United States.</sub>
+<sub>The pictures show <a href="https://peach.blender.org/"><em>Big Buck Bunny</em></a>, © 2008 Blender Foundation,
+www.bigbuckbunny.org, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Some were changed to show
+Lantern's functions.</sub>
 
 On a 10 GbE network share, the first frame of a 41 to 55 MB DPX file appeared after 135 to 225 ms, measured
 on a workstation with a 24-core CPU and an RTX 4090.
