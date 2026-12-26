@@ -10,6 +10,9 @@ use crate::IoError;
 const MAGIC_BE: u32 = 0x5344_5058; // "SDPX"
 const MAGIC_LE: u32 = 0x5850_4453; // "XPDS"
 pub const HEADER_SIZE: usize = 2048;
+/// The part of the header every file has. The film and TV headers after it are optional: FFmpeg
+/// leaves them out, and its pixels start here.
+const GENERIC_HEADER_SIZE: usize = 1664;
 
 pub fn sniff(bytes: &[u8]) -> bool {
     bytes.len() >= 4 && matches!(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]), MAGIC_BE | MAGIC_LE)
@@ -19,33 +22,44 @@ pub fn sniff(bytes: &[u8]) -> bool {
 struct Header<'a> {
     b: &'a [u8],
     be: bool,
+    /// Where the pixels start. Fields that reach past it are not in the file.
+    data_offset: usize,
 }
 
-impl Header<'_> {
+impl<'a> Header<'a> {
+    fn new(b: &'a [u8], be: bool) -> Self {
+        let mut h = Header { b, be, data_offset: HEADER_SIZE };
+        // Prefer the image element's own offset, fall back to the file header's.
+        h.data_offset = h.u32(780 + 28).filter(|&o| o != 0).or(h.u32(4)).unwrap_or(HEADER_SIZE as u32) as usize;
+        h
+    }
+    fn has(&self, o: usize, len: usize) -> bool {
+        o + len <= self.data_offset.max(GENERIC_HEADER_SIZE)
+    }
     fn u8(&self, o: usize) -> Option<u8> {
-        Some(self.b[o]).filter(|&v| v != 0xff)
+        Some(self.b[o]).filter(|&v| v != 0xff && self.has(o, 1))
     }
     fn u16(&self, o: usize) -> Option<u16> {
         let a = [self.b[o], self.b[o + 1]];
-        Some(if self.be { u16::from_be_bytes(a) } else { u16::from_le_bytes(a) }).filter(|&v| v != u16::MAX)
+        Some(if self.be { u16::from_be_bytes(a) } else { u16::from_le_bytes(a) }).filter(|&v| v != u16::MAX && self.has(o, 2))
     }
     fn u32_raw(&self, o: usize) -> u32 {
         let a = [self.b[o], self.b[o + 1], self.b[o + 2], self.b[o + 3]];
         if self.be { u32::from_be_bytes(a) } else { u32::from_le_bytes(a) }
     }
     fn u32(&self, o: usize) -> Option<u32> {
-        Some(self.u32_raw(o)).filter(|&v| v != u32::MAX)
+        Some(self.u32_raw(o)).filter(|&v| v != u32::MAX && self.has(o, 4))
     }
     fn f32(&self, o: usize) -> Option<f32> {
         let raw = self.u32_raw(o);
         let v = f32::from_bits(raw);
-        (raw != u32::MAX && v.is_finite()).then_some(v)
+        (raw != u32::MAX && v.is_finite() && self.has(o, 4)).then_some(v)
     }
     fn str(&self, o: usize, len: usize) -> Option<String> {
         let s = &self.b[o..o + len];
         let end = s.iter().position(|&c| c == 0 || c == 0xff).unwrap_or(len);
         let text = String::from_utf8_lossy(&s[..end]).trim().to_string();
-        (!text.is_empty()).then_some(text)
+        (!text.is_empty() && self.has(o, len)).then_some(text)
     }
 }
 
@@ -121,7 +135,7 @@ pub fn decode_at(mut bytes: Vec<u8>, start: usize) -> Result<RawImage, IoError> 
         MAGIC_LE => false,
         _ => return Err(IoError::BadMagic("DPX")),
     };
-    let h = Header { b: file, be };
+    let h = Header::new(file, be);
 
     let width = h.u32(772).unwrap_or(0);
     let height = h.u32(776).unwrap_or(0);
@@ -161,8 +175,7 @@ pub fn decode_at(mut bytes: Vec<u8>, start: usize) -> Result<RawImage, IoError> 
         return Err(IoError::Unsupported(format!("{bit_depth}-bit, packing {packing_raw}")));
     }
 
-    // Prefer the element's own offset, fall back to the file header's.
-    let data_offset = h.u32(e + 28).filter(|&o| o != 0).or(h.u32(4)).unwrap_or(HEADER_SIZE as u32) as usize;
+    let data_offset = h.data_offset;
     let need = data_offset.saturating_add(layout.data_len());
     if file_len < need {
         return Err(IoError::Truncated { need, have: file_len });
@@ -281,7 +294,7 @@ pub fn probe_header(file: &[u8]) -> Result<Probe, IoError> {
         MAGIC_LE => false,
         _ => return Err(IoError::BadMagic("DPX")),
     };
-    let h = Header { b: file, be };
+    let h = Header::new(file, be);
     let (width, height) = (h.u32(772).unwrap_or(0), h.u32(776).unwrap_or(0));
     let e = 780;
     let (descriptor, bit_depth) = (h.b[e + 20], h.b[e + 23]);
@@ -304,7 +317,6 @@ pub fn probe_header(file: &[u8]) -> Result<Probe, IoError> {
     };
     let stride = PixelLayout::natural_stride(width, channels, bit_depth, packing) + h.u32(e + 32).unwrap_or(0);
     let layout = PixelLayout::interleaved(width, height, channels, bit_depth, packing, be, stride);
-    let data_offset = h.u32(e + 28).filter(|&o| o != 0).or(h.u32(4)).unwrap_or(HEADER_SIZE as u32) as usize;
     let keycode = match (h.str(1664, 2), h.str(1666, 2), h.str(1670, 6), h.str(1676, 4)) {
         (Some(m), Some(t), Some(p), Some(count)) => {
             let perf = h.str(1668, 2).unwrap_or_else(|| "0".into());
@@ -320,7 +332,7 @@ pub fn probe_header(file: &[u8]) -> Result<Probe, IoError> {
         descriptor,
         packing: packing_raw,
         big_endian: be,
-        data_offset,
+        data_offset: h.data_offset,
         data_len: layout.data_len(),
         timecode: h.u32(1920).and_then(Timecode::from_bcd),
         frame_rate: h.f32(1940).filter(|&f| f > 0.0).or(h.f32(1724).filter(|&f| f > 0.0)),
@@ -521,6 +533,44 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// FFmpeg writes no film and TV headers: its pixels start at 1664, where the keycode, frame rate
+    /// and timecode would be. They must not be read as such.
+    #[test]
+    fn pixels_right_after_the_generic_header_are_not_metadata() {
+        for be in [true, false] {
+            let l = layout(64, 16, ChannelLayout::Rgb, 8, Packing::Packed, be);
+            // In front of the pixels: a full header, to be sure the values below would be read.
+            let opts = WriteOptions {
+                layout: l,
+                timecode: Some(Timecode::new(1, 2, 3, 4)),
+                frame_rate: Some(18.0),
+                keycode: Some(["KU", "35", "12", "123456", "7890"]),
+                creator: "lantern-test",
+            };
+            let full = write(&opts, |x, _, _| x);
+            let p = probe_header(&full).unwrap();
+            assert!(p.timecode.is_some() && p.frame_rate.is_some() && p.keycode.is_some());
+
+            // The same bytes, but now those after 1664 are pixels.
+            let mut short = full;
+            let offset = 1664u32;
+            let offset = if be { offset.to_be_bytes() } else { offset.to_le_bytes() };
+            short[4..8].copy_from_slice(&offset);
+            short[780 + 28..780 + 32].copy_from_slice(&offset);
+            short.truncate(1664 + l.data_len());
+
+            let p = probe_header(&short).unwrap();
+            assert_eq!((p.timecode, p.frame_rate, p.keycode), (None, None, None), "be={be}");
+            assert_eq!((p.data_offset, p.data_len), (1664, l.data_len()));
+            let img = decode(short.clone()).unwrap();
+            assert_eq!((img.info.timecode, img.info.frame_rate), (None, None), "be={be}");
+            assert_eq!(img.info.metadata.get("Film", "Keycode"), None);
+            assert_eq!(img.info.metadata.get("TV", "User bits"), None);
+            assert_eq!(img.info.metadata.get("File", "Creator"), Some("lantern-test"));
+            assert_eq!(&img.data()[..l.data_len()], &short[1664..]);
         }
     }
 
